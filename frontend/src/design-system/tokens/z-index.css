@@ -1,0 +1,14 @@
+/*
+  Stacking tokens. Use them as z-[var(--ds-z-modal)] so every overlay
+  shares one scale.
+*/
+:root {
+  --ds-z-base: 0;
+  --ds-z-sticky: 20;
+  --ds-z-dropdown: 30;
+  --ds-z-overlay: 40;
+  --ds-z-modal: 50;
+  --ds-z-toast: 60;
+  --ds-z-tooltip: 70;
+  --ds-z-command: 80;
+}

@@ -1,0 +1,7 @@
+node_modules
+.mongodb
+.env
+.env.*
+!.env.example
+frontend/dist
+.DS_Store

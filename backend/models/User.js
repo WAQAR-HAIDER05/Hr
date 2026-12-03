@@ -1,0 +1,38 @@
+const mongoose = require('mongoose');
+
+/**
+ * App user account.
+ * Roles used for leave approvals later:
+ * - employee: day-to-day staff (clock in, request leave)
+ * - hod: department head (first leave/OT approval)
+ * - hr: HR manager (second approval)
+ * - finance: finance manager (final approval)
+ * - company: company admin (team, policy, user management)
+ * - super_admin: platform admin (register companies)
+ */
+const userSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, trim: true },
+    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    passwordHash: { type: String, required: true, select: false },
+    role: {
+      type: String,
+      enum: ['super_admin', 'company', 'employee', 'hod', 'hr', 'finance'],
+      required: true,
+    },
+    company: { type: mongoose.Schema.Types.ObjectId, ref: 'Company', default: null },
+    department: { type: mongoose.Schema.Types.ObjectId, ref: 'Department', default: null },
+    jobTitle: { type: String, trim: true, default: '' },
+    // Used by leave policy (maternity / paternity)
+    gender: {
+      type: String,
+      enum: ['female', 'male', ''],
+      default: '',
+    },
+    // Used by leave policy (14 vs 21 annual days by years of service)
+    hireDate: { type: String, default: null },
+  },
+  { timestamps: true },
+);
+
+module.exports = mongoose.model('User', userSchema);

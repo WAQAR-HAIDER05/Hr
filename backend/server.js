@@ -1,0 +1,73 @@
+require('dotenv').config({ quiet: true });
+const express = require('express');
+const cors = require('cors');
+const connectDB = require('./config/db');
+const seedSuperAdmin = require('./utils/seedSuperAdmin');
+const migrateAttendanceCodes = require('./utils/migrateAttendance');
+const authRoutes = require('./routes/auth');
+const companyRoutes = require('./routes/companies');
+const employeeRoutes = require('./routes/employees');
+const departmentRoutes = require('./routes/departments');
+const attendanceRoutes = require('./routes/attendance');
+const timeclockRoutes = require('./routes/timeclock');
+const policyRoutes = require('./routes/policy');
+// Company admin: assign employee / HOD / HR / finance roles
+const usersRoutes = require('./routes/users');
+// Leave requests: employee → HOD → HR → finance (dummy attachment metadata only)
+const leaveRoutes = require('./routes/leaves');
+// Overtime requests: employee → HOD (or auto-approve); credit from clocked hours later
+const overtimeRoutes = require('./routes/overtime');
+
+const app = express();
+
+app.use(cors({ origin: process.env.CLIENT_URL, credentials: true }));
+app.use(express.json());
+
+app.get('/api/health', (req, res) => {
+  res.json({ success: true, message: 'New HR API is running' });
+});
+
+app.use('/api/auth', authRoutes);
+app.use('/api/companies', companyRoutes);
+app.use('/api/employees', employeeRoutes);
+app.use('/api/departments', departmentRoutes);
+app.use('/api/attendance', attendanceRoutes);
+app.use('/api/timeclock', timeclockRoutes);
+app.use('/api/company/policy', policyRoutes);
+app.use('/api/users', usersRoutes); // User management (role assignment)
+app.use('/api/leaves', leaveRoutes);
+app.use('/api/overtime', overtimeRoutes);
+
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err && err.code === 11000) {
+    return res.status(409).json({ success: false, message: 'That email is already in use' });
+  }
+  if (err && err.name === 'CastError') {
+    return res.status(400).json({ success: false, message: 'That record could not be found' });
+  }
+  console.error(err);
+  return res.status(500).json({ success: false, message: 'Something went wrong' });
+});
+
+const PORT = process.env.PORT || 5055;
+
+if (!process.env.JWT_SECRET) {
+  console.error('JWT_SECRET is missing from the environment');
+  process.exit(1);
+}
+
+connectDB()
+  .then(async () => {
+    await seedSuperAdmin();
+    await migrateAttendanceCodes();
+    const server = app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+    server.on('error', (err) => {
+      console.error(`Failed to listen on port ${PORT}: ${err.message}`);
+      process.exit(1);
+    });
+  })
+  .catch((err) => {
+    console.error(`MongoDB connection failed: ${err.message}`);
+    process.exit(1);
+  });
