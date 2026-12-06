@@ -1,8 +1,10 @@
 /**
- * Leave requests: employee submit → HOD → HR → finance.
- * Final finance approval writes attendance codes for each working day.
- * Medical attachments are dummy metadata only (no file upload to disk/S3).
+ * Leave requests with an ordered approval chain (any staff roles).
+ * Final step writes attendance codes for each working day.
+ * Sick-leave medical documents are saved under uploads/leave/.
  */
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const mongoose = require('mongoose');
 const Attendance = require('../models/Attendance');
@@ -15,25 +17,58 @@ const { asyncHandler, companyIdOf, requireAuth, requireRole } = require('../midd
 const { cleanText, isISODate } = require('../utils/validators');
 const { balancesFromCounts, dayKind, weekendDaysOf } = require('../utils/attendanceCodes');
 const { entitlementsFor } = require('../utils/leavePolicy');
-const { otHourBalance } = require('../utils/otBalance');
+const { OVL_HOURS_PER_DAY, otHourBalance } = require('../utils/otBalance');
+const { approvalChainForEmployee } = require('../utils/leaveApprovers');
+const {
+  absoluteLeavePath,
+  deleteLeaveFiles,
+  leaveUpload,
+  saveLeaveFiles,
+} = require('../utils/leaveUploads');
 
 const router = express.Router();
 
+/** Amra leave-request set (employee form + dashboard). */
 const LEAVE_TYPES = {
   V: { label: 'Annual leave', balanceKey: 'annual' },
+  U: { label: 'Unpaid leave', balanceKey: null },
   S: { label: 'Sick leave', balanceKey: 'sick' },
   M: { label: 'Maternity', balanceKey: 'maternity' },
   PF: { label: 'Paternity', balanceKey: 'paternity' },
-  U: { label: 'Unpaid leave', balanceKey: null },
+  OVL: { label: 'Overtime leave', balanceKey: 'ovl' },
   E: { label: 'Emergency leave', balanceKey: null },
-  // Client symbol: work injury — tracked on sheet, no entitlement balance
-  I: { label: 'Work injury', balanceKey: null },
+  PT: { label: 'Public Taken', balanceKey: 'pt' },
+};
+
+/** Labels for older stored types still visible in history. */
+const LEGACY_TYPE_LABELS = {
+  I: 'Work injury',
 };
 
 // Codes counted into the leave-balance box on every approval level
-const BALANCE_CODES = ['OW', 'OT', 'PW', 'V', 'S', 'M', 'PF', 'E', 'I', 'Ab', 'OVL'];
+const BALANCE_CODES = ['OW', 'OT', 'PW', 'PT', 'V', 'S', 'M', 'PF', 'E', 'U', 'I', 'Ab', 'OVL'];
 
-const OPEN_STATUSES = ['pending_hod', 'pending_hr', 'pending_finance'];
+const OPEN_STATUSES = ['pending', 'pending_hod', 'pending_hr', 'pending_finance'];
+const LEGACY_STATUS_BY_ROLE = {
+  hod: 'pending_hod',
+  hr: 'pending_hr',
+  finance: 'pending_finance',
+};
+
+function statusLabelFor(request) {
+  if (request.status === 'approved') return 'Approved';
+  if (request.status === 'rejected') return 'Rejected';
+  if (request.status === 'returned') return 'Sent back · needs your update';
+  const step = request.chain?.[request.pendingStep || 0];
+  if (step?.roleLabel || step?.name) {
+    const who = step.roleLabel || 'Approver';
+    return step.name ? `Waiting for ${who} · ${step.name}` : `Waiting for ${who}`;
+  }
+  if (request.status === 'pending_hod') return 'Waiting for HOD';
+  if (request.status === 'pending_hr') return 'Waiting for HR';
+  if (request.status === 'pending_finance') return 'Waiting for finance';
+  return 'Pending approval';
+}
 
 function requireCompany(req, res) {
   const companyId = companyIdOf(req.user);
@@ -73,24 +108,30 @@ async function workingDaysInRange(companyId, startDate, endDate) {
 }
 
 async function usedAndPendingDays(employeeId, type, excludeRequestId = null) {
-  const usedRows = await Attendance.aggregate([
-    { $match: { employee: employeeId, code: type } },
-    { $group: { _id: null, count: { $sum: 1 } } },
-  ]);
-  const used = usedRows[0]?.count || 0;
+  // Use find() (not aggregate) so Mongoose casts employee id reliably
+  const employeeObjectId = mongoose.isValidObjectId(employeeId)
+    ? new mongoose.Types.ObjectId(String(employeeId))
+    : employeeId;
+
+  const used = await Attendance.countDocuments({
+    employee: employeeObjectId,
+    code: type,
+  });
 
   const pendingMatch = {
-    employee: employeeId,
+    employee: employeeObjectId,
     type,
     status: { $in: OPEN_STATUSES },
   };
   if (excludeRequestId) pendingMatch._id = { $ne: excludeRequestId };
 
-  const pendingRows = await LeaveRequest.aggregate([
-    { $match: pendingMatch },
-    { $group: { _id: null, count: { $sum: '$dayCount' } } },
-  ]);
-  const pending = pendingRows[0]?.count || 0;
+  const pendingRows = await LeaveRequest.find(pendingMatch).select('dayCount days');
+  const pending = pendingRows.reduce((sum, row) => {
+    const count = Number(row.dayCount);
+    if (Number.isFinite(count) && count > 0) return sum + count;
+    return sum + (Array.isArray(row.days) ? row.days.length : 0);
+  }, 0);
+
   return { used, pending, committed: used + pending };
 }
 
@@ -104,24 +145,42 @@ function remainingForType(entitlements, type, committed) {
 
 function publicLeave(request, employeeDoc = null, balances = null) {
   const employee = employeeDoc || request.employee;
+  const chain = (request.chain || []).map((step) => ({
+    userId: String(step.user?._id || step.user),
+    name: step.name || '',
+    roleLabel: step.roleLabel || '',
+    roleKind: step.roleKind || '',
+    step: step.step ?? 0,
+  }));
   return {
     id: String(request._id),
     type: request.type,
-    typeLabel: LEAVE_TYPES[request.type]?.label || request.type,
+    typeLabel: LEAVE_TYPES[request.type]?.label || LEGACY_TYPE_LABELS[request.type] || request.type,
     startDate: request.startDate,
     endDate: request.endDate,
     days: request.days,
     dayCount: request.dayCount,
     reason: request.reason || '',
     status: request.status,
+    statusLabel: statusLabelFor(request),
+    pendingStep: request.pendingStep || 0,
+    pendingApproverId: request.pendingApprover
+      ? String(request.pendingApprover._id || request.pendingApprover)
+      : null,
+    chain,
     exceedsBalance: Boolean(request.exceedsBalance),
-    // Full category balances for HOD / HR / finance dashboards
     balances: balances || null,
-    attachments: request.attachments || [],
+    attachments: (request.attachments || []).map((item, index) => ({
+      name: item.name || 'file',
+      size: item.size || 0,
+      type: item.type || '',
+      url: `/api/leaves/${String(request._id)}/files/${index}`,
+    })),
     approvals: (request.approvals || []).map((item) => {
       const actor = item.user && item.user._id ? item.user : null;
       return {
         role: item.role,
+        step: item.step ?? null,
         userId: String(actor?._id || item.user),
         userName: actor?.name || '',
         decision: item.decision,
@@ -130,13 +189,15 @@ function publicLeave(request, employeeDoc = null, balances = null) {
       };
     }),
     rejectionReason: request.rejectionReason || '',
+    returnReason: request.returnReason || '',
+    returnedAt: request.returnedAt || null,
     createdAt: request.createdAt,
     updatedAt: request.updatedAt,
     employee: employee && employee._id
       ? {
         id: String(employee._id),
-        name: employee.name,
-        email: employee.email,
+        name: employee.name || '',
+        email: employee.email || '',
         jobTitle: employee.jobTitle || '',
         department: employee.department
           ? {
@@ -145,7 +206,13 @@ function publicLeave(request, employeeDoc = null, balances = null) {
           }
           : null,
       }
-      : { id: String(request.employee) },
+      : {
+        id: String(request.employee?._id || request.employee || ''),
+        name: '',
+        email: '',
+        jobTitle: '',
+        department: null,
+      },
   };
 }
 
@@ -198,14 +265,34 @@ async function publicLeaveList(rows, companyId) {
   return out;
 }
 
-function normalizeAttachments(raw) {
-  if (raw == null) return [];
-  if (!Array.isArray(raw)) return null;
-  return raw.slice(0, 5).map((item) => ({
-    name: cleanText(item?.name).slice(0, 120) || 'file',
-    size: Math.max(0, Number(item?.size) || 0),
-    type: cleanText(item?.type).slice(0, 80),
-  }));
+/** True when the signed-in user may download this leave's attachments. */
+async function canAccessLeaveFiles(req, request) {
+  const companyId = companyIdOf(req.user);
+  if (!companyId || String(request.company) !== String(companyId)) return false;
+
+  const userId = String(req.user._id);
+  const employeeId = String(request.employee?._id || request.employee);
+  if (employeeId === userId) return true;
+  if (req.user.role === 'company' || req.user.role === 'hr' || req.user.role === 'finance') return true;
+
+  const inChain = (request.chain || []).some((step) => String(step.user?._id || step.user) === userId);
+  if (inChain) return true;
+  const inApprovals = (request.approvals || []).some((step) => String(step.user?._id || step.user) === userId);
+  if (inApprovals) return true;
+
+  if (req.user.role === 'hod') {
+    const heads = await Department.find({ company: companyId, head: req.user._id }).select('_id');
+    const allowed = new Set(heads.map((department) => String(department._id)));
+    const requestDeptId = request.department ? String(request.department) : '';
+    const employeeDeptId = request.employee?.department
+      ? String(request.employee.department._id || request.employee.department)
+      : '';
+    if ((requestDeptId && allowed.has(requestDeptId)) || (employeeDeptId && allowed.has(employeeDeptId))) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /** Write approved leave days onto the attendance sheet. */
@@ -243,26 +330,60 @@ router.get('/types', requireRole('employee', 'hod', 'hr', 'finance', 'company'),
   const entitlements = entitlementsFor(req.user, company);
   const gender = String(req.user.gender || '').toLowerCase();
 
-  const types = Object.entries(LEAVE_TYPES)
-    .filter(([code]) => {
-      if (code === 'M' && gender === 'male') return false;
-      if (code === 'PF' && gender === 'female') return false;
-      return true;
-    })
-    .map(([code, meta]) => {
-      let entitlementDays = null;
-      if (code === 'V') entitlementDays = entitlements.annualEntitlement;
-      if (code === 'S') entitlementDays = entitlements.sickEntitlement;
-      if (code === 'M') entitlementDays = entitlements.maternityEntitlement;
-      if (code === 'PF') entitlementDays = entitlements.paternityEntitlement;
-      return {
-        code,
-        label: meta.label,
-        needsMedical: code === 'S',
-        genderOnly: code === 'M' ? 'female' : code === 'PF' ? 'male' : null,
-        entitlementDays,
-      };
+  // Only real leave request codes — never Ph (public holiday) or OD (off day)
+  const types = [];
+  for (const [code, meta] of Object.entries(LEAVE_TYPES)) {
+    if (code === 'Ph' || code === 'OD' || code === 'PH') continue;
+    if (code === 'M' && gender === 'male') continue;
+    if (code === 'PF' && gender === 'female') continue;
+
+    let entitlementDays = null;
+    if (code === 'V') entitlementDays = entitlements.annualEntitlement;
+    if (code === 'S') entitlementDays = entitlements.sickEntitlement;
+    if (code === 'M') entitlementDays = entitlements.maternityEntitlement;
+    if (code === 'PF') entitlementDays = entitlements.paternityEntitlement;
+
+    let usedDays = null;
+    let waitingDays = null;
+    let remainingDays = null;
+    if (entitlementDays != null) {
+      const usage = await usedAndPendingDays(req.user._id, code);
+      usedDays = usage.used;
+      waitingDays = usage.pending;
+      remainingDays = remainingForType(entitlements, code, usage.committed);
+    }
+
+    if (code === 'OVL') {
+      const ot = await otHourBalance(req.user._id);
+      const usage = await usedAndPendingDays(req.user._id, 'OVL');
+      usedDays = usage.used;
+      waitingDays = usage.pending;
+      entitlementDays = Math.floor((ot.otHoursAvailable + (usage.used * OVL_HOURS_PER_DAY)) / OVL_HOURS_PER_DAY);
+      remainingDays = Math.floor(ot.otHoursAvailable / OVL_HOURS_PER_DAY);
+    }
+
+    if (code === 'PT') {
+      const ot = await otHourBalance(req.user._id);
+      const counts = await countsForEmployee(req.user._id);
+      const balances = balancesFromCounts(counts, { ...entitlements, ...ot });
+      const usage = await usedAndPendingDays(req.user._id, 'PT');
+      usedDays = usage.used;
+      waitingDays = usage.pending;
+      entitlementDays = Math.max(0, (balances.compensatoryAvailable || 0) + usage.committed);
+      remainingDays = Math.max(0, (balances.compensatoryAvailable || 0) - usage.pending);
+    }
+
+    types.push({
+      code,
+      label: meta.label,
+      needsMedical: code === 'S',
+      genderOnly: code === 'M' ? 'female' : code === 'PF' ? 'male' : null,
+      entitlementDays,
+      usedDays,
+      waitingDays,
+      remainingDays,
     });
+  }
 
   return res.json({
     success: true,
@@ -297,35 +418,22 @@ router.get('/mine', requireRole('employee'), asyncHandler(async (req, res) => {
  * - HOD: decided requests for their departments / staff
  * - HR / finance / company: company-wide decided requests
  */
-router.get('/history', requireRole('hod', 'hr', 'finance', 'company'), asyncHandler(async (req, res) => {
+router.get('/history', requireRole('employee', 'hod', 'hr', 'finance', 'company'), asyncHandler(async (req, res) => {
   const companyId = requireCompany(req, res);
   if (!companyId) return undefined;
 
+  // Anyone who acted, or still waiting later in a chain they already passed
   const filter = {
     company: companyId,
-    status: { $in: ['approved', 'rejected', 'pending_hr', 'pending_finance'] },
+    $or: [
+      { 'approvals.user': req.user._id },
+      { 'chain.user': req.user._id, status: { $in: [...OPEN_STATUSES, 'approved', 'rejected', 'returned'] } },
+    ],
   };
 
-  // HOD history: requests they acted on, or requests from their departments that left the HOD queue
-  if (req.user.role === 'hod') {
-    const departments = await Department.find({ company: companyId, head: req.user._id }).select('_id');
-    const departmentIds = departments.map((department) => department._id);
-    const staffIds = await User.find({
-      company: companyId,
-      department: { $in: departmentIds },
-    }).distinct('_id');
-
-    delete filter.status;
-    filter.$or = [
-      { 'approvals.user': req.user._id },
-      {
-        status: { $in: ['approved', 'rejected', 'pending_hr', 'pending_finance'] },
-        $or: [
-          { department: { $in: departmentIds } },
-          { employee: { $in: staffIds } },
-        ],
-      },
-    ];
+  if (req.user.role === 'company') {
+    delete filter.$or;
+    filter.status = { $in: [...OPEN_STATUSES, 'approved', 'rejected', 'returned'] };
   }
 
   const rows = await LeaveRequest.find(filter)
@@ -339,64 +447,50 @@ router.get('/history', requireRole('hod', 'hr', 'finance', 'company'), asyncHand
   });
 }));
 
-/** Approver queues: HOD (own departments), HR/finance (company-wide at their stage). */
-router.get('/queue', requireRole('hod', 'hr', 'finance'), asyncHandler(async (req, res) => {
+/**
+ * Approver queue: requests where this user is the current pendingApprover,
+ * plus legacy HOD/HR/finance status queues for older requests without a chain.
+ */
+router.get('/queue', requireRole('employee', 'hod', 'hr', 'finance'), asyncHandler(async (req, res) => {
   const companyId = requireCompany(req, res);
   if (!companyId) return undefined;
 
-  const filter = { company: companyId };
-  if (req.user.role === 'hod') {
-    // Departments this user currently heads
-    let departments = await Department.find({ company: companyId, head: req.user._id }).select('_id');
-    // Heal missing head when HOD has a department but was never set as Department.head
-    if (departments.length === 0) {
-      const ownDeptId = req.user.department?._id || req.user.department || null;
-      if (ownDeptId) {
-        const dept = await Department.findOne({ _id: ownDeptId, company: companyId });
-        if (dept) {
-          dept.head = req.user._id;
-          await dept.save();
-          departments = [dept];
+  const filter = {
+    company: companyId,
+    status: { $in: OPEN_STATUSES },
+    $or: [
+      { pendingApprover: req.user._id },
+    ],
+  };
+
+  // Legacy requests (no chain / no pendingApprover) still route by role status
+  const legacyStatus = LEGACY_STATUS_BY_ROLE[req.user.role];
+  if (legacyStatus) {
+    if (req.user.role === 'hod') {
+      let departments = await Department.find({ company: companyId, head: req.user._id }).select('_id');
+      if (departments.length === 0) {
+        const ownDeptId = req.user.department?._id || req.user.department || null;
+        if (ownDeptId) {
+          const dept = await Department.findOne({ _id: ownDeptId, company: companyId });
+          if (dept) {
+            dept.head = req.user._id;
+            await dept.save();
+            departments = [dept];
+          }
         }
       }
+      const departmentIds = departments.map((department) => department._id || department);
+      filter.$or.push({
+        status: legacyStatus,
+        $or: [{ chain: { $size: 0 } }, { chain: { $exists: false } }],
+        department: { $in: departmentIds },
+      });
+    } else {
+      filter.$or.push({
+        status: legacyStatus,
+        $or: [{ chain: { $size: 0 } }, { chain: { $exists: false } }],
+      });
     }
-    const departmentIds = departments.map((department) => department._id || department);
-
-    // Staff currently in those departments (covers leave filed before HOD was assigned,
-    // or when request.department was null at submit time)
-    const staffIds = await User.find({
-      company: companyId,
-      department: { $in: departmentIds },
-      role: { $in: ['employee', 'hod', 'hr', 'finance'] },
-    }).distinct('_id');
-
-    // Backfill department on orphaned pending requests for this HOD's staff
-    for (const departmentId of departmentIds) {
-      const empIds = await User.find({
-        company: companyId,
-        department: departmentId,
-      }).distinct('_id');
-      if (empIds.length === 0) continue;
-      await LeaveRequest.updateMany(
-        {
-          company: companyId,
-          status: 'pending_hod',
-          employee: { $in: empIds },
-          $or: [{ department: null }, { department: { $exists: false } }],
-        },
-        { $set: { department: departmentId } },
-      );
-    }
-
-    filter.status = 'pending_hod';
-    filter.$or = [
-      { department: { $in: departmentIds } },
-      { employee: { $in: staffIds } },
-    ];
-  } else if (req.user.role === 'hr') {
-    filter.status = 'pending_hr';
-  } else {
-    filter.status = 'pending_finance';
   }
 
   const rows = await LeaveRequest.find(filter)
@@ -406,13 +500,12 @@ router.get('/queue', requireRole('hod', 'hr', 'finance'), asyncHandler(async (re
 
   return res.json({
     success: true,
-    status: filter.status,
     requests: await publicLeaveList(rows, companyId),
   });
 }));
 
-/** Employee: create leave request (attachments = dummy metadata only). */
-router.post('/', requireRole('employee'), asyncHandler(async (req, res) => {
+/** Employee: create leave request (multipart: fields + optional files). */
+router.post('/', requireRole('employee'), leaveUpload.array('files', 5), asyncHandler(async (req, res) => {
   const companyId = requireCompany(req, res);
   if (!companyId) return undefined;
 
@@ -435,12 +528,9 @@ router.post('/', requireRole('employee'), asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, message: 'Reason must be 500 characters or fewer' });
   }
 
-  const attachments = normalizeAttachments(req.body.attachments);
-  if (attachments === null) {
-    return res.status(400).json({ success: false, message: 'Attachments must be a list of file details' });
-  }
-  if (type === 'S' && attachments.length === 0) {
-    return res.status(400).json({ success: false, message: 'Attach a medical report for sick leave (file stays on your device; only the name is saved)' });
+  const uploaded = type === 'S' ? (req.files || []) : [];
+  if (type === 'S' && uploaded.length === 0) {
+    return res.status(400).json({ success: false, message: 'Attach a medical report for sick leave' });
   }
 
   // Gender set on profile: enforce; if unset, allow both maternity and paternity
@@ -461,22 +551,55 @@ router.post('/', requireRole('employee'), asyncHandler(async (req, res) => {
   const entitlements = entitlementsFor(req.user, company);
   const balanceKey = LEAVE_TYPES[type].balanceKey;
   let exceedsBalance = false;
-  if (balanceKey) {
+  if (balanceKey === 'annual' || balanceKey === 'sick' || balanceKey === 'maternity' || balanceKey === 'paternity') {
     const { committed } = await usedAndPendingDays(req.user._id, type);
     const remaining = remainingForType(entitlements, type, committed);
     if (remaining != null && days.length > remaining) exceedsBalance = true;
   }
+  if (type === 'OVL') {
+    const ot = await otHourBalance(req.user._id);
+    const need = days.length * OVL_HOURS_PER_DAY;
+    if (ot.otHoursAvailable < need) {
+      return res.status(400).json({
+        success: false,
+        message: `Not enough OT hours for overtime leave (need ${need}h, have ${ot.otHoursAvailable}h)`,
+      });
+    }
+  }
+  if (type === 'PT') {
+    const ot = await otHourBalance(req.user._id);
+    const counts = await countsForEmployee(req.user._id);
+    const balances = balancesFromCounts(counts, { ...entitlements, ...ot });
+    const { pending } = await usedAndPendingDays(req.user._id, 'PT');
+    const available = (balances.compensatoryAvailable || 0) - pending;
+    if (days.length > available) {
+      return res.status(400).json({
+        success: false,
+        message: `Not enough public-holiday / compensatory credit (need ${days.length}, have ${Math.max(0, available)})`,
+      });
+    }
+  }
 
-  // Department is required so the request can reach the correct HOD queue
   const departmentId = req.user.department?._id || req.user.department || null;
-  if (!departmentId) {
+  const chain = await approvalChainForEmployee(req.user, companyId);
+  if (!chain.snapshot.length) {
     return res.status(400).json({
       success: false,
-      message: 'Ask your company admin to assign you to a department before requesting leave',
+      message: 'Ask your company admin to set who approves your leave',
     });
   }
 
+  const first = chain.snapshot[0];
+  const leaveId = new mongoose.Types.ObjectId();
+  let attachments = [];
+  try {
+    attachments = saveLeaveFiles({ companyId, leaveId, files: uploaded });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: err.message || 'Could not save attachments' });
+  }
+
   const request = await LeaveRequest.create({
+    _id: leaveId,
     company: companyId,
     employee: req.user._id,
     department: departmentId,
@@ -486,7 +609,10 @@ router.post('/', requireRole('employee'), asyncHandler(async (req, res) => {
     days,
     dayCount: days.length,
     reason,
-    status: 'pending_hod',
+    status: 'pending',
+    chain: chain.snapshot,
+    pendingStep: 0,
+    pendingApprover: first.user,
     exceedsBalance,
     attachments,
   });
@@ -494,8 +620,8 @@ router.post('/', requireRole('employee'), asyncHandler(async (req, res) => {
   return res.status(201).json({ success: true, request: publicLeave(request, req.user) });
 }));
 
-/** Approver: approve or reject a leave request. */
-router.post('/:id/decision', requireRole('hod', 'hr', 'finance'), asyncHandler(async (req, res) => {
+/** Approver: approve, reject, or send back a leave request. */
+router.post('/:id/decision', requireRole('employee', 'hod', 'hr', 'finance'), asyncHandler(async (req, res) => {
   const companyId = requireCompany(req, res);
   if (!companyId) return undefined;
 
@@ -504,10 +630,16 @@ router.post('/:id/decision', requireRole('hod', 'hr', 'finance'), asyncHandler(a
   }
 
   const decision = String(req.body.decision || '').trim().toLowerCase();
-  if (decision !== 'approved' && decision !== 'rejected') {
-    return res.status(400).json({ success: false, message: 'Choose approved or rejected' });
+  if (decision !== 'approved' && decision !== 'rejected' && decision !== 'returned') {
+    return res.status(400).json({ success: false, message: 'Choose approved, rejected, or returned' });
   }
   const note = cleanText(req.body.note).slice(0, 300);
+  if (decision === 'returned' && !note) {
+    return res.status(400).json({
+      success: false,
+      message: 'Add a comment explaining what the employee should fix or attach',
+    });
+  }
 
   const request = await LeaveRequest.findOne({ _id: req.params.id, company: companyId })
     .populate(leaveListPopulate);
@@ -515,61 +647,273 @@ router.post('/:id/decision', requireRole('hod', 'hr', 'finance'), asyncHandler(a
     return res.status(404).json({ success: false, message: 'Leave request not found' });
   }
 
-  const role = req.user.role;
-  const expectedStatus = role === 'hod' ? 'pending_hod' : role === 'hr' ? 'pending_hr' : 'pending_finance';
-  if (request.status !== expectedStatus) {
-    return res.status(400).json({ success: false, message: 'This request is not waiting for your approval' });
+  if (!OPEN_STATUSES.includes(request.status)) {
+    return res.status(400).json({ success: false, message: 'This request is not waiting for approval' });
   }
 
-  if (role === 'hod') {
-    // Same rule as the queue: HOD may act if they head the request department
-    // OR they head the employee's current department (covers late HOD assignment)
-    const heads = await Department.find({ company: companyId, head: req.user._id }).select('_id');
-    const allowed = new Set(heads.map((department) => String(department._id)));
-    const requestDeptId = request.department ? String(request.department) : '';
-    const employeeDeptId = request.employee?.department
-      ? String(request.employee.department._id || request.employee.department)
-      : '';
+  const hasChain = Array.isArray(request.chain) && request.chain.length > 0;
+  let stepMeta = null;
 
-    const ownsRequestDept = requestDeptId && allowed.has(requestDeptId);
-    const ownsEmployeeDept = employeeDeptId && allowed.has(employeeDeptId);
-
-    if (!ownsRequestDept && !ownsEmployeeDept) {
-      return res.status(403).json({ success: false, message: 'This request is not in your department' });
+  if (hasChain) {
+    const stepIndex = request.pendingStep || 0;
+    stepMeta = request.chain[stepIndex];
+    if (!stepMeta || String(stepMeta.user) !== String(req.user._id)) {
+      // Also allow match via pendingApprover
+      if (!request.pendingApprover || String(request.pendingApprover) !== String(req.user._id)) {
+        return res.status(403).json({
+          success: false,
+          message: 'This request is waiting for a different approver',
+        });
+      }
+      stepMeta = stepMeta || {
+        roleLabel: req.user.customRole?.name || req.user.role || 'Approver',
+        step: stepIndex,
+      };
     }
-
-    // Keep request.department in sync so later filters stay correct
-    if (!request.department && employeeDeptId && allowed.has(employeeDeptId)) {
-      request.department = request.employee.department._id || request.employee.department;
+  } else {
+    // Legacy role-based requests
+    const expectedStatus = LEGACY_STATUS_BY_ROLE[req.user.role];
+    if (!expectedStatus || request.status !== expectedStatus) {
+      return res.status(400).json({ success: false, message: 'This request is not waiting for your approval' });
     }
+    if (req.user.role === 'hod') {
+      const heads = await Department.find({ company: companyId, head: req.user._id }).select('_id');
+      const allowed = new Set(heads.map((department) => String(department._id)));
+      const requestDeptId = request.department ? String(request.department) : '';
+      const employeeDeptId = request.employee?.department
+        ? String(request.employee.department._id || request.employee.department)
+        : '';
+      if (!(requestDeptId && allowed.has(requestDeptId)) && !(employeeDeptId && allowed.has(employeeDeptId))) {
+        return res.status(403).json({ success: false, message: 'This request is not in your department' });
+      }
+    }
+    stepMeta = {
+      roleLabel: req.user.role === 'hod' ? 'HOD' : req.user.role === 'hr' ? 'HR' : 'Finance',
+      step: 0,
+    };
   }
+
+  const stepIndex = hasChain ? (request.pendingStep || 0) : 0;
 
   request.approvals.push({
-    role,
+    role: stepMeta.roleLabel || req.user.role || 'Approver',
+    step: stepMeta.step ?? stepIndex,
     user: req.user._id,
     decision,
     note,
     at: new Date(),
   });
 
-  if (decision === 'rejected') {
-    request.status = 'rejected';
-    request.rejectedBy = req.user._id;
-    request.rejectionReason = note || 'Rejected';
+  if (decision === 'returned') {
+    request.status = 'returned';
+    request.returnReason = note;
+    request.returnedBy = req.user._id;
+    request.returnedAt = new Date();
+    // Keep pendingStep so resubmit returns to the same approver
+    request.pendingApprover = null;
     await request.save();
     return res.json({ success: true, request: publicLeave(request) });
   }
 
-  // Advance along the chain; finance finalizes onto the sheet
-  if (role === 'hod') request.status = 'pending_hr';
-  else if (role === 'hr') request.status = 'pending_finance';
-  else {
-    request.status = 'approved';
-    await applyLeaveToSheet(request, req.user._id);
+  if (decision === 'rejected') {
+    request.status = 'rejected';
+    request.rejectedBy = req.user._id;
+    request.rejectionReason = note || 'Rejected';
+    request.pendingApprover = null;
+    await request.save();
+    return res.json({ success: true, request: publicLeave(request) });
+  }
+
+  // Clear any previous return markers when approving onward
+  request.returnReason = '';
+  request.returnedBy = null;
+  request.returnedAt = null;
+
+  if (hasChain) {
+    const nextStep = (request.pendingStep || 0) + 1;
+    if (nextStep >= request.chain.length) {
+      request.status = 'approved';
+      request.pendingApprover = null;
+      await applyLeaveToSheet(request, req.user._id);
+    } else {
+      request.status = 'pending';
+      request.pendingStep = nextStep;
+      request.pendingApprover = request.chain[nextStep].user;
+    }
+  } else {
+    // Legacy advance: hod → hr → finance → approved
+    if (req.user.role === 'hod') request.status = 'pending_hr';
+    else if (req.user.role === 'hr') request.status = 'pending_finance';
+    else {
+      request.status = 'approved';
+      await applyLeaveToSheet(request, req.user._id);
+    }
   }
 
   await request.save();
   return res.json({ success: true, request: publicLeave(request) });
+}));
+
+/** Download a stored leave attachment (employee, approvers, company staff). */
+router.get('/:id/files/:index', requireRole('employee', 'hod', 'hr', 'finance', 'company'), asyncHandler(async (req, res) => {
+  const companyId = requireCompany(req, res);
+  if (!companyId) return undefined;
+
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(404).json({ success: false, message: 'Leave request not found' });
+  }
+
+  const request = await LeaveRequest.findOne({ _id: req.params.id, company: companyId })
+    .populate({ path: 'employee', select: 'department', populate: { path: 'department', select: '_id' } });
+
+  if (!request) {
+    return res.status(404).json({ success: false, message: 'Leave request not found' });
+  }
+  if (!(await canAccessLeaveFiles(req, request))) {
+    return res.status(403).json({ success: false, message: 'You do not have access to this file' });
+  }
+
+  const index = Number(req.params.index);
+  const attachment = request.attachments?.[index];
+  if (!attachment?.path) {
+    return res.status(404).json({ success: false, message: 'Attachment not found' });
+  }
+
+  let absolute;
+  try {
+    absolute = absoluteLeavePath(attachment.path);
+  } catch {
+    return res.status(404).json({ success: false, message: 'Attachment not found' });
+  }
+  if (!fs.existsSync(absolute)) {
+    return res.status(404).json({ success: false, message: 'Attachment file is missing on the server' });
+  }
+
+  res.setHeader('Content-Type', attachment.type || 'application/octet-stream');
+  res.setHeader('Content-Disposition', `inline; filename="${path.basename(attachment.name || 'file')}"`);
+  return res.sendFile(absolute);
+}));
+
+/** Employee: resubmit a returned leave request (same approver step). */
+router.post('/:id/resubmit', requireRole('employee'), leaveUpload.array('files', 5), asyncHandler(async (req, res) => {
+  const companyId = requireCompany(req, res);
+  if (!companyId) return undefined;
+
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(404).json({ success: false, message: 'Leave request not found' });
+  }
+
+  const request = await LeaveRequest.findOne({
+    _id: req.params.id,
+    company: companyId,
+    employee: req.user._id,
+  }).populate(leaveListPopulate);
+
+  if (!request) {
+    return res.status(404).json({ success: false, message: 'Leave request not found' });
+  }
+  if (request.status !== 'returned') {
+    return res.status(400).json({ success: false, message: 'Only sent-back requests can be resubmitted' });
+  }
+
+  const startDate = String(req.body.startDate || request.startDate);
+  const endDate = String(req.body.endDate || request.endDate);
+  if (!isISODate(startDate) || !isISODate(endDate)) {
+    return res.status(400).json({ success: false, message: 'Choose valid start and end dates' });
+  }
+  if (startDate > endDate) {
+    return res.status(400).json({ success: false, message: 'End date must be on or after the start date' });
+  }
+
+  const reason = cleanText(req.body.reason ?? request.reason);
+  if (reason.length > 500) {
+    return res.status(400).json({ success: false, message: 'Reason must be 500 characters or fewer' });
+  }
+
+  let attachments = request.type === 'S' ? (request.attachments || []) : [];
+  if (request.type === 'S') {
+    const uploaded = req.files || [];
+    if (uploaded.length) {
+      let saved = [];
+      try {
+        saved = saveLeaveFiles({ companyId, leaveId: request._id, files: uploaded });
+      } catch (err) {
+        return res.status(400).json({ success: false, message: err.message || 'Could not save attachments' });
+      }
+      deleteLeaveFiles(attachments);
+      attachments = saved;
+    }
+    if (attachments.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Attach a medical report for sick leave',
+      });
+    }
+  } else if ((req.files || []).length) {
+    // Ignore uploads for non-sick leave
+    attachments = [];
+  }
+
+  const days = await workingDaysInRange(companyId, startDate, endDate);
+  if (days.length === 0) {
+    return res.status(400).json({ success: false, message: 'That range has no working days' });
+  }
+
+  const company = await Company.findById(companyId);
+  const entitlements = entitlementsFor(req.user, company);
+  const type = request.type;
+  let exceedsBalance = false;
+  const balanceKey = LEAVE_TYPES[type]?.balanceKey;
+  if (balanceKey === 'annual' || balanceKey === 'sick' || balanceKey === 'maternity' || balanceKey === 'paternity') {
+    const { committed } = await usedAndPendingDays(req.user._id, type, request._id);
+    const remaining = remainingForType(entitlements, type, committed);
+    if (remaining != null && days.length > remaining) exceedsBalance = true;
+  }
+  if (type === 'OVL') {
+    const ot = await otHourBalance(req.user._id);
+    const need = days.length * OVL_HOURS_PER_DAY;
+    if (ot.otHoursAvailable < need) {
+      return res.status(400).json({
+        success: false,
+        message: `Not enough OT hours for overtime leave (need ${need}h, have ${ot.otHoursAvailable}h)`,
+      });
+    }
+  }
+  if (type === 'PT') {
+    const ot = await otHourBalance(req.user._id);
+    const counts = await countsForEmployee(req.user._id);
+    const balances = balancesFromCounts(counts, { ...entitlements, ...ot });
+    const { pending } = await usedAndPendingDays(req.user._id, 'PT', request._id);
+    const available = (balances.compensatoryAvailable || 0) - pending;
+    if (days.length > available) {
+      return res.status(400).json({
+        success: false,
+        message: `Not enough public-holiday / compensatory credit (need ${days.length}, have ${Math.max(0, available)})`,
+      });
+    }
+  }
+
+  const stepIndex = request.pendingStep || 0;
+  const step = request.chain?.[stepIndex];
+  if (!step?.user) {
+    return res.status(400).json({ success: false, message: 'This request has no approver to return to' });
+  }
+
+  request.startDate = startDate;
+  request.endDate = endDate;
+  request.days = days;
+  request.dayCount = days.length;
+  request.reason = reason;
+  request.attachments = attachments;
+  request.exceedsBalance = exceedsBalance;
+  request.status = 'pending';
+  request.pendingApprover = step.user;
+  request.returnReason = '';
+  // Keep returnedBy/returnedAt for trail; new approvals continue after resubmit
+
+  await request.save();
+  await request.populate(leaveListPopulate);
+  return res.json({ success: true, request: publicLeave(request, req.user) });
 }));
 
 module.exports = router;

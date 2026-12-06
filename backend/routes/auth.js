@@ -15,7 +15,11 @@ router.post('/login', asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, message: 'Email and password are required' });
   }
 
-  const user = await User.findOne({ email }).select('+passwordHash').populate('company', 'name').populate('department', 'name');
+  const user = await User.findOne({ email })
+    .select('+passwordHash')
+    .populate('company', 'name')
+    .populate('department', 'name')
+    .populate('customRole', 'name kind active');
   const matches = user ? await bcrypt.compare(password, user.passwordHash) : false;
   if (!user || !matches) {
     return res.status(401).json({ success: false, message: 'Email or password is incorrect' });

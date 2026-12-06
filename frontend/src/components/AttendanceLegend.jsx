@@ -1,12 +1,10 @@
 import { cn } from '../design-system'
-import { codeIcon, codeLook } from '../lib/attendance'
+import { codeLook } from '../lib/attendance'
 
 function CodeMark({ code }) {
-  const Icon = codeIcon(code)
   const look = codeLook(code)
   return (
-    <span className={cn('inline-flex h-5 shrink-0 items-center justify-center gap-0.5 border border-border px-1 text-[9px] font-semibold leading-none', look.className)}>
-      {Icon ? <Icon className="size-2.5 shrink-0" aria-hidden="true" /> : null}
+    <span className={cn('inline-flex h-5 min-w-5 shrink-0 items-center justify-center border border-border px-1 text-[10px] font-semibold leading-none', look.className)}>
       {code}
     </span>
   )

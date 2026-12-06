@@ -4,13 +4,46 @@ import { api } from '../../lib/api'
 import { parseISODate, toISODate } from '../../lib/attendance'
 import { DashboardShell } from '../../components/DashboardShell'
 
-const emptyForm = { name: '', email: '', password: '', jobTitle: '', departmentId: '', gender: '', hireDate: null }
+const emptyForm = {
+  name: '',
+  email: '',
+  password: '',
+  jobTitle: '',
+  departmentId: '',
+  gender: '',
+  hireDate: null,
+  leaveApprovalChain: [],
+}
+
+const MAX_APPROVERS = 8
 
 const ROLE_LABEL = {
   employee: 'Employee',
   hod: 'HOD',
-  hr: 'HR',
-  finance: 'Finance',
+  hr: 'HR manager',
+  finance: 'Finance manager',
+}
+
+function approverLabel(person) {
+  if (!person) return ''
+  const roleBit = person.roleLabel
+    || person.customRole?.name
+    || ROLE_LABEL[person.role]
+    || person.jobTitle
+    || person.role
+    || ''
+  return roleBit ? `${person.name} (${roleBit})` : person.name
+}
+
+const APPROVER_ROLE_RANK = {
+  finance: 0,
+  hr: 1,
+  hod: 2,
+  employee: 3,
+}
+
+function displayRole(employee) {
+  return employee.roleLabel || employee.customRole?.name || ROLE_LABEL[employee.role] || employee.role
 }
 
 const ROLE_TONE = {
@@ -23,6 +56,7 @@ const ROLE_TONE = {
 export default function CompanyPage() {
   const [employees, setEmployees] = useState([])
   const [departments, setDepartments] = useState([])
+  const [approverCandidates, setApproverCandidates] = useState([])
   const [form, setForm] = useState(emptyForm)
   const [editingEmployeeId, setEditingEmployeeId] = useState('')
   const [departmentName, setDepartmentName] = useState('')
@@ -39,9 +73,14 @@ export default function CompanyPage() {
   const [savingDepartment, setSavingDepartment] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
+  function applyEmployeesPayload(data) {
+    setEmployees(data.employees || [])
+    setApproverCandidates(Array.isArray(data.leaveApproverCandidates) ? data.leaveApproverCandidates : [])
+  }
+
   async function loadEmployees() {
     const data = await api('/api/employees')
-    setEmployees(data.employees)
+    applyEmployeesPayload(data)
   }
 
   async function loadDepartments() {
@@ -53,7 +92,7 @@ export default function CompanyPage() {
     let active = true
     api('/api/employees')
       .then((data) => {
-        if (active) setEmployees(data.employees)
+        if (active) applyEmployeesPayload(data)
       })
       .catch((err) => {
         if (active) setError(err.message)
@@ -76,8 +115,80 @@ export default function CompanyPage() {
     }
   }, [])
 
+  const missingApproverCount = employees.filter((employee) => !employee.leaveApproverConfigured).length
+
   function update(field) {
     return (event) => setForm((current) => ({ ...current, [field]: event.target.value }))
+  }
+
+  function addApproverRow() {
+    setForm((current) => {
+      if (current.leaveApprovalChain.length >= MAX_APPROVERS) return current
+      return {
+        ...current,
+        leaveApprovalChain: [...current.leaveApprovalChain, ''],
+      }
+    })
+  }
+
+  function updateApproverRow(index, value) {
+    setForm((current) => {
+      const next = [...current.leaveApprovalChain]
+      next[index] = value
+      return { ...current, leaveApprovalChain: next }
+    })
+  }
+
+  function removeApproverRow(index) {
+    setForm((current) => ({
+      ...current,
+      leaveApprovalChain: current.leaveApprovalChain.filter((_, i) => i !== index),
+    }))
+  }
+
+  function candidateOptionsFor(index) {
+    const selected = new Set(
+      form.leaveApprovalChain
+        .filter((id, i) => id && i !== index)
+        .map(String),
+    )
+    // Merge API candidates with the team list so finance / HR / HOD never drop out of the picker
+    const byId = new Map()
+    for (const person of employees) {
+      if (!person?.id) continue
+      byId.set(String(person.id), {
+        id: String(person.id),
+        name: person.name || '',
+        role: person.role || '',
+        roleLabel: person.roleLabel || person.customRole?.name || ROLE_LABEL[person.role] || '',
+        customRole: person.customRole || null,
+        jobTitle: person.jobTitle || '',
+      })
+    }
+    for (const person of approverCandidates) {
+      if (!person?.id) continue
+      const id = String(person.id)
+      byId.set(id, {
+        ...(byId.get(id) || {}),
+        ...person,
+        id,
+        roleLabel: person.roleLabel || byId.get(id)?.roleLabel || ROLE_LABEL[person.role] || '',
+      })
+    }
+
+    return [...byId.values()]
+      .filter((person) => !editingEmployeeId || person.id !== editingEmployeeId)
+      .sort((a, b) => {
+        const rankA = APPROVER_ROLE_RANK[a.role] ?? 9
+        const rankB = APPROVER_ROLE_RANK[b.role] ?? 9
+        if (rankA !== rankB) return rankA - rankB
+        return String(a.name).localeCompare(String(b.name))
+      })
+      .map((person) => ({
+        value: person.id,
+        label: approverLabel(person),
+        disabled: selected.has(person.id),
+      }))
   }
 
   /** Fill the register form with an existing employee for editing. */
@@ -94,6 +205,9 @@ export default function CompanyPage() {
       departmentId: employee.department?.id || '',
       gender: employee.gender || '',
       hireDate: employee.hireDate ? parseISODate(employee.hireDate) : null,
+      leaveApprovalChain: Array.isArray(employee.leaveApprovalChain)
+        ? employee.leaveApprovalChain.map(String)
+        : [],
     })
   }
 
@@ -109,14 +223,26 @@ export default function CompanyPage() {
     setError('')
     setNotice('')
     setDepartmentNotice('')
+
+    const chain = form.leaveApprovalChain.map((id) => String(id || '').trim()).filter(Boolean)
+    if (chain.length === 0) {
+      setError('Add at least one leave approver.')
+      return
+    }
+
     setSaving(true)
     try {
       const body = {
-        ...form,
+        name: form.name,
+        email: form.email,
+        password: form.password,
+        jobTitle: form.jobTitle,
+        departmentId: form.departmentId,
+        gender: form.gender,
         hireDate: form.hireDate ? toISODate(form.hireDate) : null,
+        leaveApprovalChain: chain,
       }
       if (editingEmployeeId) {
-        // Password optional on edit — omit blank so current password stays
         await api(`/api/employees/${editingEmployeeId}`, {
           method: 'PATCH',
           body: {
@@ -207,17 +333,23 @@ export default function CompanyPage() {
   }
 
   return (
-    <DashboardShell title="Team">
+    <DashboardShell title="Add User">
       <PageHeader
-        title="Team"
-        description="Register and edit employees. Mark their month on the attendance sheet."
+        title="Add User"
+        description="Add and edit users. Mark their month on the attendance sheet."
       />
       {error ? <Alert className="mt-6" tone="danger">{error}</Alert> : null}
+      {!loadingPeople && missingApproverCount > 0 ? (
+        <Alert className="mt-6" tone="warning" title="Existing users need leave approvers">
+          {missingApproverCount} user{missingApproverCount === 1 ? '' : 's'} have no leave approvers yet.
+          Edit each person and add at least one approver (Manager, HOD, HR, or anyone on staff).
+        </Alert>
+      ) : null}
       <div className="mt-6 grid items-start gap-6 xl:grid-cols-[22rem_minmax(0,1fr)]">
         <div className="flex flex-col gap-6">
           <Card>
             <CardHeader>
-              <CardTitle>{editingEmployeeId ? 'Edit employee' : 'Register employee'}</CardTitle>
+              <CardTitle>{editingEmployeeId ? 'Edit user' : 'Add user'}</CardTitle>
               <CardDescription>
                 {editingEmployeeId
                   ? 'Update their details. Leave password blank to keep the current one.'
@@ -242,9 +374,10 @@ export default function CompanyPage() {
                 />
                 <Select
                   label="Gender"
+                  required
                   value={form.gender}
                   onChange={(value) => setForm((current) => ({ ...current, gender: value }))}
-                  placeholder="Not set"
+                  placeholder="Select gender"
                   options={[
                     { value: 'female', label: 'Female' },
                     { value: 'male', label: 'Male' },
@@ -256,6 +389,43 @@ export default function CompanyPage() {
                   onChange={(value) => setForm((current) => ({ ...current, hireDate: value }))}
                   hint="Used for annual leave entitlement (14 or 21 days)"
                 />
+                <div className="rounded-lg border border-border p-3">
+                  <p className="text-sm font-medium text-foreground">Leave approvers</p>
+                  <p className="mt-1 text-xs text-muted">
+                    Empty by default. Add at least one person — Manager, HOD, HR, finance, or any staff — in the order they should approve.
+                  </p>
+                  <div className="mt-3 flex flex-col gap-3">
+                    {form.leaveApprovalChain.length === 0 ? (
+                      <p className="text-xs text-muted">No approvers yet.</p>
+                    ) : null}
+                    {form.leaveApprovalChain.map((userId, index) => (
+                      <div key={`approver-${index}`} className="flex items-end gap-2">
+                        <div className="min-w-0 flex-1">
+                          <Select
+                            label={`Step ${index + 1}`}
+                            required
+                            value={userId}
+                            onChange={(value) => updateApproverRow(index, value)}
+                            placeholder="Select person"
+                            options={candidateOptionsFor(index)}
+                          />
+                        </div>
+                        <Button type="button" size="sm" variant="ghost" onClick={() => removeApproverRow(index)}>
+                          Remove
+                        </Button>
+                      </div>
+                    ))}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={form.leaveApprovalChain.length >= MAX_APPROVERS || approverCandidates.length === 0}
+                      onClick={addApproverRow}
+                    >
+                      Add approver
+                    </Button>
+                  </div>
+                </div>
                 <EmailInput label="Email" required value={form.email} onChange={update('email')} />
                 <PasswordInput
                   label="Password"
@@ -271,7 +441,7 @@ export default function CompanyPage() {
                     <Button type="button" variant="ghost" onClick={cancelEditEmployee}>Cancel</Button>
                   </div>
                 ) : (
-                  <Button type="submit" loading={saving}>Register employee</Button>
+                  <Button type="submit" loading={saving}>{editingEmployeeId ? 'Save user' : 'Add user'}</Button>
                 )}
               </form>
             </CardContent>
@@ -340,9 +510,9 @@ export default function CompanyPage() {
               key: 'role',
               header: 'Role',
               sortable: true,
-              render: (value) => (
+              render: (value, row) => (
                 <Badge tone={ROLE_TONE[value] || 'neutral'}>
-                  {ROLE_LABEL[value] || value}
+                  {displayRole(row)}
                 </Badge>
               ),
             },
@@ -352,6 +522,18 @@ export default function CompanyPage() {
               sortable: true,
               sortValue: (row) => row.department?.name || '',
               render: (department) => department?.name || '—',
+            },
+            {
+              key: 'leaveApproverPeople',
+              header: 'Leave approvers',
+              sortable: false,
+              render: (people) => {
+                const list = Array.isArray(people) ? people : []
+                if (!list.length) return '—'
+                return list
+                  .map((person, index) => `${index + 1}. ${person.name}${person.roleLabel ? ` (${person.roleLabel})` : ''}`)
+                  .join(' → ')
+              },
             },
             {
               key: 'gender',

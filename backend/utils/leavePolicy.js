@@ -62,7 +62,8 @@ function entitlementsFor(employee, company) {
   const annualEntitlement = annualBand === 'from5'
     ? policy.annualLeaveFrom5Years
     : policy.annualLeaveUnder5Years;
-  const sickEntitlement = policy.sickLeaveDays + policy.sickLeaveExtraDays;
+  // Employee-facing sick balance uses base days only (extra kept in policy for later use)
+  const sickEntitlement = policy.sickLeaveDays;
   // Gender rules: female → maternity, male → paternity, unset → both available
   const maternityEntitlement = (!genderSet || gender === 'female') ? policy.maternityLeaveDays : 0;
   const paternityEntitlement = (!genderSet || gender === 'male') ? policy.paternityLeaveDays : 0;
@@ -89,11 +90,14 @@ function balancesFromCounts(counts, entitlements) {
   const ow = counts.OW || 0;
   const pw = counts.PW || 0;
   const ot = counts.OT || 0;
+  const pt = counts.PT || 0;
   const annualUsed = counts.V || 0;
   const sickUsed = counts.S || 0;
   const maternityUsed = counts.M || 0;
   const paternityUsed = counts.PF || 0;
   const emergencyUsed = counts.E || 0;
+  const unpaidUsed = counts.U || 0;
+  const publicTakenUsed = counts.PT || 0;
   const workInjuryUsed = counts.I || 0;
   const absenceUsed = counts.Ab || 0;
   const overtimeLeaveDays = counts.OVL || 0;
@@ -126,8 +130,10 @@ function balancesFromCounts(counts, entitlements) {
     paternityEntitlement,
     paternityUsed,
     paternityRemaining: paternityEntitlement - paternityUsed,
-    compensatoryAvailable: round2(ow + (pw * policy.publicHolidayWorkMultiplier) - ot),
+    compensatoryAvailable: round2(ow + (pw * policy.publicHolidayWorkMultiplier) - ot - pt),
     emergencyUsed,
+    unpaidUsed,
+    publicTakenUsed,
     workInjuryUsed,
     absenceUsed,
     overtimeLeaveDays,

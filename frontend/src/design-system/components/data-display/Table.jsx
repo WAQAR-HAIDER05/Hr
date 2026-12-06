@@ -18,6 +18,7 @@ export function Table({
   caption,
   empty,
   className,
+  rowClassName,
 }) {
   const [sort, setSort] = useState(null)
 
@@ -91,18 +92,27 @@ export function Table({
               </td>
             </tr>
           ) : (
-            sortedRows.map((row) => (
-              <tr key={row[rowKey]} className="border-t border-border hover:bg-surface/80">
-                {columns.map((column) => (
-                  <td
-                    key={column.key}
-                    className={cn('px-4 py-3 text-foreground', column.align === 'right' && 'text-right')}
-                  >
-                    {column.render ? column.render(row[column.key], row) : row[column.key]}
-                  </td>
-                ))}
-              </tr>
-            ))
+            sortedRows.map((row) => {
+              const extraRowClass = typeof rowClassName === 'function' ? rowClassName(row) : rowClassName
+              return (
+                <tr
+                  key={row[rowKey]}
+                  className={cn(
+                    'border-t border-border',
+                    extraRowClass || 'text-foreground hover:bg-surface/80',
+                  )}
+                >
+                  {columns.map((column) => (
+                    <td
+                      key={column.key}
+                      className={cn('px-4 py-3', column.align === 'right' && 'text-right')}
+                    >
+                      {column.render ? column.render(row[column.key], row) : row[column.key]}
+                    </td>
+                  ))}
+                </tr>
+              )
+            })
           )}
         </tbody>
       </table>

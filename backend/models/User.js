@@ -20,17 +20,35 @@ const userSchema = new mongoose.Schema(
       enum: ['super_admin', 'company', 'employee', 'hod', 'hr', 'finance'],
       required: true,
     },
+    // Company-created role definition (name shown in UI); `role` stays the system kind
+    customRole: { type: mongoose.Schema.Types.ObjectId, ref: 'Role', default: null },
     company: { type: mongoose.Schema.Types.ObjectId, ref: 'Company', default: null },
     department: { type: mongoose.Schema.Types.ObjectId, ref: 'Department', default: null },
     jobTitle: { type: String, trim: true, default: '' },
-    // Used by leave policy (maternity / paternity)
+    // Used by leave policy (maternity / paternity) — required on create/update
     gender: {
       type: String,
       enum: ['female', 'male', ''],
       default: '',
+      required: true,
     },
     // Used by leave policy (14 vs 21 annual days by years of service)
     hireDate: { type: String, default: null },
+    // Ordered leave approvers (any staff: Manager, HOD, HR, …). Empty = not configured yet.
+    leaveApprovalChain: {
+      type: [
+        {
+          user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+        },
+      ],
+      default: [],
+    },
+    // Legacy fixed stages — still read when leaveApprovalChain is empty
+    leaveApprovers: {
+      hod: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      hr: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      finance: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    },
   },
   { timestamps: true },
 );

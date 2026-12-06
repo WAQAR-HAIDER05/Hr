@@ -1,8 +1,7 @@
 /**
  * Company User management page (`/company/users`).
- * Lets company admins assign employee / HOD / HR / finance roles,
- * and edit name / email / password for any staff member.
- * HOD also requires a department and becomes that department's head.
+ * Assigns company-created roles from GET /api/users (not a hard-coded list).
+ * One department-head per department; one HR and one finance approver per company.
  */
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, DatePicker, EmailInput, Input, PageHeader, PasswordInput, Select, Table } from '../../design-system'
@@ -10,21 +9,12 @@ import { api } from '../../lib/api'
 import { toISODate, parseISODate } from '../../lib/attendance'
 import { DashboardShell } from '../../components/DashboardShell'
 
-const ROLE_OPTIONS = [
-  { value: 'employee', label: 'Employee' },
-  { value: 'hod', label: 'HOD' },
-  { value: 'hr', label: 'HR manager' },
-  { value: 'finance', label: 'Finance manager' },
-]
-
-const ROLE_TONE = {
+const KIND_TONE = {
   employee: 'neutral',
   hod: 'primary',
   hr: 'accent',
   finance: 'success',
 }
-
-const ROLE_LABEL = Object.fromEntries(ROLE_OPTIONS.map((item) => [item.value, item.label]))
 
 const emptyProfile = { name: '', email: '', password: '', jobTitle: '', gender: '', hireDate: null }
 
@@ -36,30 +26,40 @@ const GENDER_OPTIONS = [
 export default function UsersPage() {
   const [users, setUsers] = useState([])
   const [departments, setDepartments] = useState([])
+  const [roles, setRoles] = useState([])
+  const [occupied, setOccupied] = useState({ hr: null, finance: null, hodByDepartment: {} })
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [loading, setLoading] = useState(true)
   const [savingId, setSavingId] = useState('')
-  // Local unsaved role/department edits keyed by user id
   const [drafts, setDrafts] = useState({})
-  // Profile edit (name / email / password) for one selected user
   const [editingId, setEditingId] = useState('')
   const [profile, setProfile] = useState(emptyProfile)
   const [savingProfile, setSavingProfile] = useState(false)
 
-  /** Load users and reset drafts to match saved server state. */
-  async function loadUsers() {
-    const data = await api('/api/users')
+  const rolesById = useMemo(
+    () => Object.fromEntries(roles.map((role) => [role.id, role])),
+    [roles],
+  )
+
+  function applyUsersPayload(data) {
     setUsers(data.users)
     setDepartments(data.departments)
+    setRoles(data.roles || [])
+    setOccupied(data.occupied || { hr: null, finance: null, hodByDepartment: {} })
     const next = {}
     for (const user of data.users) {
       next[user.id] = {
-        role: user.role,
+        roleId: user.customRole?.id || '',
         departmentId: user.department?.id || '',
       }
     }
     setDrafts(next)
+  }
+
+  async function loadUsers() {
+    const data = await api('/api/users')
+    applyUsersPayload(data)
   }
 
   useEffect(() => {
@@ -67,16 +67,7 @@ export default function UsersPage() {
     api('/api/users')
       .then((data) => {
         if (!active) return
-        setUsers(data.users)
-        setDepartments(data.departments)
-        const next = {}
-        for (const user of data.users) {
-          next[user.id] = {
-            role: user.role,
-            departmentId: user.department?.id || '',
-          }
-        }
-        setDrafts(next)
+        applyUsersPayload(data)
       })
       .catch((err) => {
         if (active) setError(err.message)
@@ -89,17 +80,39 @@ export default function UsersPage() {
     }
   }, [])
 
-  const counts = useMemo(() => ({
-    employee: users.filter((user) => user.role === 'employee').length,
-    hod: users.filter((user) => user.role === 'hod').length,
-    hr: users.filter((user) => user.role === 'hr').length,
-    finance: users.filter((user) => user.role === 'finance').length,
-  }), [users])
+  const counts = useMemo(() => {
+    const byKind = { employee: 0, hod: 0, hr: 0, finance: 0 }
+    for (const user of users) {
+      if (byKind[user.role] !== undefined) byKind[user.role] += 1
+    }
+    return byKind
+  }, [users])
 
   const editingUser = useMemo(
     () => users.find((user) => user.id === editingId) || null,
     [users, editingId],
   )
+
+  function roleOptionsFor(userId) {
+    return roles.map((role) => {
+      if (role.unique === 'company' && occupied[role.kind] && occupied[role.kind] !== userId) {
+        return {
+          value: role.id,
+          label: `${role.name} (already assigned)`,
+          disabled: true,
+        }
+      }
+      return {
+        value: role.id,
+        label: role.name,
+      }
+    })
+  }
+
+  function draftRole(userId) {
+    const roleId = drafts[userId]?.roleId
+    return rolesById[roleId] || null
+  }
 
   function updateDraft(userId, field, value) {
     setNotice('')
@@ -112,14 +125,13 @@ export default function UsersPage() {
     }))
   }
 
-  /** True when draft role/department differs from saved user. */
   function isDirty(user) {
     const draft = drafts[user.id]
     if (!draft) return false
-    return draft.role !== user.role || (draft.departmentId || '') !== (user.department?.id || '')
+    return draft.roleId !== (user.customRole?.id || '')
+      || (draft.departmentId || '') !== (user.department?.id || '')
   }
 
-  /** Open profile edit form for name / email / password / gender / hire date. */
   function startEdit(user) {
     setEditingId(user.id)
     setError('')
@@ -139,7 +151,6 @@ export default function UsersPage() {
     setProfile(emptyProfile)
   }
 
-  /** Persist profile fields (incl. gender + hire date) via Team employees API. */
   async function saveProfile(event) {
     event.preventDefault()
     if (!editingId || !editingUser) return
@@ -169,10 +180,12 @@ export default function UsersPage() {
     }
   }
 
-  /** Persist role + department for one user. */
   async function saveUser(user) {
     const draft = drafts[user.id]
-    if (!draft) return
+    if (!draft?.roleId) {
+      setError('Choose a role from the list')
+      return
+    }
     setError('')
     setNotice('')
     setSavingId(user.id)
@@ -180,12 +193,13 @@ export default function UsersPage() {
       await api(`/api/users/${user.id}`, {
         method: 'PATCH',
         body: {
-          role: draft.role,
+          roleId: draft.roleId,
           departmentId: draft.departmentId || null,
         },
       })
       await loadUsers()
-      setNotice(`${user.name} updated to ${ROLE_LABEL[draft.role] || draft.role}.`)
+      const roleName = rolesById[draft.roleId]?.name || 'role'
+      setNotice(`${user.name} updated to ${roleName}.`)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -194,37 +208,36 @@ export default function UsersPage() {
   }
 
   return (
-    <DashboardShell title="User management">
+    <DashboardShell title="Assign roles">
       <PageHeader
-        title="User management"
-        description="Assign HOD, HR, and finance roles. Edit login details, or promote people registered on Team."
+        title="Assign roles"
+        description="Assign the roles you created under Roles. Module access comes from the role."
       />
       {error ? <Alert className="mt-6" tone="danger">{error}</Alert> : null}
       {notice ? <Alert className="mt-6" tone="success">{notice}</Alert> : null}
 
-      {/* Role counts */}
       <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card>
           <CardContent>
-            <p className="text-sm text-muted">Employees</p>
+            <p className="text-sm text-muted">Staff</p>
             <p className="mt-2 text-2xl font-semibold text-foreground">{counts.employee}</p>
           </CardContent>
         </Card>
         <Card>
           <CardContent>
-            <p className="text-sm text-muted">HODs</p>
+            <p className="text-sm text-muted">Department heads</p>
             <p className="mt-2 text-2xl font-semibold text-foreground">{counts.hod}</p>
           </CardContent>
         </Card>
         <Card>
           <CardContent>
-            <p className="text-sm text-muted">HR managers</p>
+            <p className="text-sm text-muted">HR approvers</p>
             <p className="mt-2 text-2xl font-semibold text-foreground">{counts.hr}</p>
           </CardContent>
         </Card>
         <Card>
           <CardContent>
-            <p className="text-sm text-muted">Finance managers</p>
+            <p className="text-sm text-muted">Finance approvers</p>
             <p className="mt-2 text-2xl font-semibold text-foreground">{counts.finance}</p>
           </CardContent>
         </Card>
@@ -266,11 +279,12 @@ export default function UsersPage() {
               />
               <Select
                 label="Gender"
+                required
                 value={profile.gender}
                 onChange={(value) => setProfile((current) => ({ ...current, gender: value }))}
-                placeholder="Not set"
+                placeholder="Select gender"
                 options={GENDER_OPTIONS}
-                hint="Male → paternity · Female → maternity · Not set → both"
+                hint="Male → paternity · Female → maternity"
               />
               <DatePicker
                 label="Hire date"
@@ -290,7 +304,9 @@ export default function UsersPage() {
       <Card className="mt-6">
         <CardHeader>
           <CardTitle>Company users</CardTitle>
-          <CardDescription>Change role and department, then save. Use Edit for name, email, gender, hire date, or password.</CardDescription>
+          <CardDescription>
+            Roles come from the Roles page. Saving a new department head demotes the previous one for that department.
+          </CardDescription>
         </CardHeader>
         <CardContent className="px-0 pb-0">
           {loading ? <p className="px-5 pb-5 text-sm text-muted">Loading users…</p> : null}
@@ -299,7 +315,7 @@ export default function UsersPage() {
               caption="Company users"
               rowKey="id"
               rows={users}
-              empty={<p className="px-6 py-10 text-sm text-muted">No users yet. Register employees on Team.</p>}
+              empty={<p className="px-6 py-10 text-sm text-muted">No users yet. Register people on Add User.</p>}
               columns={[
                 {
                   key: 'name',
@@ -315,8 +331,8 @@ export default function UsersPage() {
                   key: 'role',
                   header: 'Current role',
                   render: (_, row) => (
-                    <Badge tone={ROLE_TONE[row.role] || 'neutral'}>
-                      {ROLE_LABEL[row.role] || row.role}
+                    <Badge tone={KIND_TONE[row.role] || 'neutral'}>
+                      {row.roleLabel || row.customRole?.name || row.role}
                       {row.isDepartmentHead ? ' · head' : ''}
                     </Badge>
                   ),
@@ -328,9 +344,10 @@ export default function UsersPage() {
                   render: (_, row) => (
                     <Select
                       aria-label={`Role for ${row.name}`}
-                      value={drafts[row.id]?.role || row.role}
-                      onChange={(value) => updateDraft(row.id, 'role', value)}
-                      options={ROLE_OPTIONS}
+                      value={drafts[row.id]?.roleId || row.customRole?.id || ''}
+                      onChange={(value) => updateDraft(row.id, 'roleId', value)}
+                      placeholder="Choose role"
+                      options={roleOptionsFor(row.id)}
                     />
                   ),
                 },
@@ -338,18 +355,28 @@ export default function UsersPage() {
                   key: 'department',
                   header: 'Department',
                   sortable: false,
-                  render: (_, row) => (
-                    <Select
-                      aria-label={`Department for ${row.name}`}
-                      value={drafts[row.id]?.departmentId || ''}
-                      onChange={(value) => updateDraft(row.id, 'departmentId', value)}
-                      placeholder={drafts[row.id]?.role === 'hod' ? 'Required for HOD' : 'No department'}
-                      options={departments.map((department) => ({
-                        value: department.id,
-                        label: department.name,
-                      }))}
-                    />
-                  ),
+                  render: (_, row) => {
+                    const selected = draftRole(row.id)
+                    const needsDepartment = selected?.requiresDepartment || selected?.kind === 'hod'
+                    return (
+                      <Select
+                        aria-label={`Department for ${row.name}`}
+                        value={drafts[row.id]?.departmentId || ''}
+                        onChange={(value) => updateDraft(row.id, 'departmentId', value)}
+                        placeholder={needsDepartment ? 'Required for this role' : 'No department'}
+                        options={departments.map((department) => {
+                          const headId = occupied.hodByDepartment?.[department.id] || department.headId
+                          const takenByOther = headId && headId !== row.id
+                          return {
+                            value: department.id,
+                            label: takenByOther && needsDepartment
+                              ? `${department.name} (has head — will replace)`
+                              : department.name,
+                          }
+                        })}
+                      />
+                    )
+                  },
                 },
                 {
                   key: 'actions',

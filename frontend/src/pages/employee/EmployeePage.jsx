@@ -132,12 +132,6 @@ export default function EmployeePage() {
             hint={`${balances.sickUsed ?? 0} used`}
             warn={(balances.sickRemaining ?? 0) < 0}
           />
-          <BalanceCard
-            label="Compensatory days left"
-            value={balances.compensatoryAvailable}
-            hint={`PH work × ${balances.policySnapshot?.publicHolidayWorkMultiplier ?? 1.5}`}
-            warn={balances.compensatoryAvailable < 0}
-          />
           {(balances.maternityEntitlement ?? 0) > 0 ? (
             <BalanceCard
               label="Maternity remaining"
@@ -154,16 +148,20 @@ export default function EmployeePage() {
               warn={balances.paternityRemaining < 0}
             />
           ) : null}
-          <BalanceCard label="Emergency leave" value={balances.emergencyUsed} hint="Days used" />
-          <BalanceCard label="Work injury" value={balances.workInjuryUsed ?? 0} hint="Days used" />
-          <BalanceCard label="Absence" value={balances.absenceUsed ?? 0} hint="Days used" />
+          <BalanceCard label="Unpaid leave" value={balances.unpaidUsed ?? 0} hint="U days used" />
+          <BalanceCard label="Emergency leave" value={balances.emergencyUsed} hint="E days used" />
           <BalanceCard
             label="OT hours available"
             value={balances.otHoursAvailable ?? 0}
-            hint={`${balances.otHoursEarned ?? 0} earned · ${balances.otHoursUsed ?? 0} used (OVL)`}
+            hint={`${balances.otHoursEarned ?? 0} earned · ${balances.otHoursUsed ?? 0} used · OVL ${balances.overtimeLeaveDays ?? 0}d`}
             warn={(balances.otHoursAvailable ?? 0) < 0}
           />
-          <BalanceCard label="Overtime leave days" value={balances.overtimeLeaveDays} hint="OVL days used" />
+          <BalanceCard
+            label="Public Taken / Comp"
+            value={`${balances.publicTakenUsed ?? 0} / ${balances.compensatoryAvailable ?? 0}`}
+            hint={`PT used · comp left (PH work × ${balances.policySnapshot?.publicHolidayWorkMultiplier ?? 1.5})`}
+            warn={(balances.compensatoryAvailable ?? 0) < 0}
+          />
         </div>
       ) : null}
       <Card className="mt-6">

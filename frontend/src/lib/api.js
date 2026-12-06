@@ -11,7 +11,8 @@ export function setToken(token) {
 
 export async function api(path, { method = 'GET', body, auth = true } = {}) {
   const headers = {}
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData
+  if (body !== undefined && !isFormData) headers['Content-Type'] = 'application/json'
   if (auth) {
     const token = getToken()
     if (token) headers.Authorization = `Bearer ${token}`
@@ -20,7 +21,7 @@ export async function api(path, { method = 'GET', body, auth = true } = {}) {
   const response = await fetch(path, {
     method,
     headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    body: body === undefined ? undefined : isFormData ? body : JSON.stringify(body),
   })
 
   const data = await response.json().catch(() => ({}))
@@ -30,4 +31,41 @@ export async function api(path, { method = 'GET', body, auth = true } = {}) {
     throw error
   }
   return data
+}
+
+/** Open an authenticated leave attachment in a new browser tab (view, not download). */
+export async function openAuthenticatedFile(url) {
+  const headers = {}
+  const token = getToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+
+  // Open immediately so popup blockers allow the tab after the async fetch
+  const tab = window.open('about:blank', '_blank')
+
+  try {
+    const response = await fetch(url, { headers })
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}))
+      if (tab) tab.close()
+      throw new Error(data.message || 'Could not open file')
+    }
+    const blob = await response.blob()
+    const objectUrl = URL.createObjectURL(blob)
+    if (tab) {
+      tab.location.href = objectUrl
+      tab.opener = null
+    } else {
+      window.open(objectUrl, '_blank', 'noopener')
+    }
+    // Keep the blob URL alive long enough for the new tab to load
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000)
+  } catch (err) {
+    if (tab && !tab.closed) tab.close()
+    throw err
+  }
+}
+
+/** @deprecated use openAuthenticatedFile — kept so older imports keep working */
+export async function downloadAuthenticatedFile(url) {
+  return openAuthenticatedFile(url)
 }

@@ -48,6 +48,12 @@ const CATALOG = [
     kind: 'holiday',
   },
   {
+    code: 'PT',
+    label: 'Public Taken',
+    description: 'Takes public-holiday credit earned from a worked holiday (PW).',
+    kind: 'work',
+  },
+  {
     code: 'S',
     label: 'Sick leave',
     description: 'Sick leave.',
@@ -250,8 +256,14 @@ function balanceError(previousCode, nextCode, before, after) {
   if (nextCode === 'OT') {
     return 'No off-day work is left to take. Mark OW on an off day first.';
   }
+  if (nextCode === 'PT') {
+    return 'No public-holiday work credit is left to take. Mark PW on a public holiday first.';
+  }
   if (previousCode === 'OW') {
     return 'This off-day credit is already used by a compensatory day.';
+  }
+  if (previousCode === 'PW') {
+    return 'This public-holiday credit is already used by a Public Taken day.';
   }
   return 'That change would use more compensatory days than the employee has earned.';
 }

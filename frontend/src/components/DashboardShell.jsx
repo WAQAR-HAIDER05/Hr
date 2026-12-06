@@ -1,8 +1,8 @@
 /**
  * Shared dashboard chrome (sidebar + top bar) for every signed-in role.
- * Nav items are chosen from NAV[user.role].
+ * Attendance dashboard is company-admin only.
  */
-import { Building2, CalendarCheck, CalendarDays, ClipboardCheck, Clock3, History, ScrollText, Shield, Users } from 'lucide-react'
+import { Building2, CalendarCheck, CalendarDays, ClipboardCheck, Clock3, History, LayoutDashboard, Shield, Tags, Users } from 'lucide-react'
 import { AppShell, Button, Sidebar } from '../design-system'
 import { useAuth } from '../lib/auth'
 import { navigate } from '../lib/nav'
@@ -20,16 +20,35 @@ const ROLE_LABELS = {
 const NAV = {
   super_admin: [{ id: '/admin', label: 'Companies', icon: Building2, group: 'Super admin' }],
   company: [
-    { id: '/company', label: 'Team', icon: Users, group: 'Company' },
-    { id: '/company/users', label: 'User management', icon: Shield, group: 'Company' },
-    { id: '/company/attendance', label: 'Attendance', icon: CalendarDays, group: 'Company' },
-    { id: '/company/policy', label: 'Leave & OT policy', icon: ScrollText, group: 'Company' },
-    { id: '/company/leave-history', label: 'Leave history', icon: History, group: 'Company' },
+    {
+      id: 'nav-users',
+      label: 'User management',
+      icon: Users,
+      group: 'Company',
+      children: [
+        { id: '/company', label: 'Add User', icon: Users },
+        { id: '/company/roles', label: 'Roles', icon: Tags },
+        { id: '/company/users', label: 'Assign roles', icon: Shield },
+      ],
+    },
+    {
+      id: 'nav-attendance-leave',
+      label: 'Attendance & leave',
+      icon: CalendarDays,
+      group: 'Company',
+      children: [
+        { id: '/company/attendance/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+        { id: '/company/attendance', label: 'Attendance', icon: CalendarDays },
+        { id: '/company/policy', label: 'OT & leave policy', icon: Clock3 },
+        { id: '/company/leave-history', label: 'Leave history', icon: History },
+      ],
+    },
   ],
   employee: [
     { id: '/me', label: 'My attendance', icon: CalendarCheck, group: 'Employee' },
     { id: '/me/leave', label: 'Request leave', icon: ClipboardCheck, group: 'Employee' },
-    { id: '/me/overtime', label: 'Request overtime', icon: Clock3, group: 'Employee' },
+    { id: '/me/overtime', label: 'My overtime', icon: Clock3, group: 'Employee' },
+    { id: '/me/approvals', label: 'Leave approvals', icon: ClipboardCheck, group: 'Employee' },
   ],
   hod: [
     { id: '/hod', label: 'Approvals', icon: ClipboardCheck, group: 'HOD' },
@@ -74,7 +93,7 @@ export function DashboardShell({ title, children }) {
               </span>
               <span className="hidden lg:block">
                 <span className="block text-sm font-medium leading-4 text-foreground">{user.name}</span>
-                <span className="block text-xs text-muted">{ROLE_LABELS[user.role] || user.role}</span>
+                <span className="block text-xs text-muted">{user.roleLabel || ROLE_LABELS[user.role] || user.role}</span>
               </span>
             </span>
           </div>

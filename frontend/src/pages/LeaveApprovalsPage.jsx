@@ -1,6 +1,6 @@
 /**
  * Shared leave approval queue + history for HOD, HR, and finance.
- * HOD Queue always shows leave AND overtime sections (OT was easy to miss on a separate tab).
+ * HOD can grant overtime; approvers can approve / reject / send back leave.
  */
 import { useEffect, useState } from 'react'
 import {
@@ -12,19 +12,22 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  DatePicker,
   Input,
   PageHeader,
+  Select,
   cn,
 } from '../design-system'
-import { api } from '../lib/api'
+import { api, openAuthenticatedFile } from '../lib/api'
 import { useAuth } from '../lib/auth'
-import { parseISODate } from '../lib/attendance'
+import { parseISODate, toISODate } from '../lib/attendance'
 import { formatDate } from '../design-system/utils/date'
 import { DashboardShell } from '../components/DashboardShell'
 import { LeaveBalanceBox } from '../components/LeaveBalanceBox'
 import { LeaveHistoryList } from '../components/LeaveHistoryList'
 
 const ROLE_TITLE = {
+  employee: 'Leave approvals',
   hod: 'HOD approvals',
   hr: 'HR leave approvals',
   finance: 'Finance leave approvals',
@@ -36,22 +39,123 @@ const OT_STATUS_LABEL = {
   rejected: 'Rejected',
 }
 
+function formatWhen(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  return `${formatDate(date)} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+}
+
+function EmployeeIdentity({ employee, exceedsBalance }) {
+  return (
+    <div className="min-w-0">
+      <p className={cn('text-sm font-semibold', exceedsBalance ? 'text-danger-dark' : 'text-foreground')}>
+        {employee?.name || 'Unknown employee'}
+        {exceedsBalance ? ' · exceeds balance' : ''}
+      </p>
+      <p className="mt-1 text-xs text-muted">
+        {[
+          employee?.email || null,
+          employee?.jobTitle || null,
+          employee?.department?.name || 'No department',
+        ].filter(Boolean).join(' · ')}
+      </p>
+    </div>
+  )
+}
+
+function ApprovalTrail({ request }) {
+  const chain = request.chain || []
+  const approvals = request.approvals || []
+  const pendingStep = request.pendingStep ?? 0
+
+  if (!chain.length && !approvals.length) {
+    return <p className="mt-3 border-t border-border pt-3 text-xs text-muted">No approval steps yet.</p>
+  }
+
+  return (
+    <div className="mt-3 space-y-2 border-t border-border pt-3">
+      <p className="text-[10px] font-medium uppercase tracking-wide text-muted">Approval trail</p>
+      {chain.length ? (
+        <ol className="space-y-1.5">
+          {chain.map((step, index) => {
+            const matched = approvals.filter((item) => Number(item.step) === index)
+            const latest = matched[matched.length - 1] || null
+            const isPending = request.status === 'pending' && index === pendingStep
+            return (
+              <li
+                key={`${request.id}-chain-${index}`}
+                className={cn(
+                  'rounded-lg px-2 py-1.5 text-xs',
+                  isPending ? 'bg-warning-light/60 text-foreground' : 'text-muted',
+                )}
+              >
+                <span className="font-medium text-foreground">
+                  {step.roleLabel || 'Approver'}
+                  {step.name ? ` · ${step.name}` : ''}
+                </span>
+                {isPending ? ' · waiting now' : null}
+                {latest ? (
+                  <>
+                    {' · '}
+                    <span className={
+                      latest.decision === 'rejected' || latest.decision === 'returned'
+                        ? 'text-danger'
+                        : 'text-success-dark'
+                    }
+                    >
+                      {latest.decision}
+                    </span>
+                    {latest.userName && latest.userName !== step.name ? ` by ${latest.userName}` : ''}
+                    {latest.at ? ` · ${formatWhen(latest.at)}` : ''}
+                    {latest.note ? ` · “${latest.note}”` : ''}
+                  </>
+                ) : null}
+              </li>
+            )
+          })}
+        </ol>
+      ) : (
+        <ol className="space-y-1.5">
+          {approvals.map((step, index) => (
+            <li key={`${request.id}-appr-${index}`} className="text-xs text-muted">
+              <span className="font-medium text-foreground">
+                {step.role}
+                {step.userName ? ` · ${step.userName}` : ''}
+              </span>
+              {' · '}
+              {step.decision}
+              {step.at ? ` · ${formatWhen(step.at)}` : ''}
+              {step.note ? ` · “${step.note}”` : ''}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  )
+}
+
 export default function LeaveApprovalsPage({ initialTab = 'queue' }) {
   const { user } = useAuth()
   const isHod = user.role === 'hod'
   const [tab, setTab] = useState(initialTab)
-  // History sub-filter for HOD only (leave | ot)
   const [historyKind, setHistoryKind] = useState('leave')
   const [requests, setRequests] = useState([])
   const [history, setHistory] = useState([])
   const [otRequests, setOtRequests] = useState([])
   const [otHistory, setOtHistory] = useState([])
+  const [staff, setStaff] = useState([])
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [loading, setLoading] = useState(true)
   const [historyLoading, setHistoryLoading] = useState(false)
   const [busyId, setBusyId] = useState('')
   const [notes, setNotes] = useState({})
+  const [noteErrors, setNoteErrors] = useState({})
+  const [grantEmployeeId, setGrantEmployeeId] = useState('')
+  const [grantDate, setGrantDate] = useState(null)
+  const [grantHours, setGrantHours] = useState('2')
+  const [grantReason, setGrantReason] = useState('')
+  const [granting, setGranting] = useState(false)
 
   async function loadLeaveQueue() {
     const data = await api('/api/leaves/queue')
@@ -73,9 +177,16 @@ export default function LeaveApprovalsPage({ initialTab = 'queue' }) {
     setOtHistory(data.requests)
   }
 
+  async function loadStaff() {
+    if (!isHod) return
+    const data = await api('/api/overtime/staff')
+    setStaff(data.staff || [])
+    if (!grantEmployeeId && data.staff?.[0]) setGrantEmployeeId(data.staff[0].id)
+  }
+
   async function loadQueues() {
     if (isHod) {
-      await Promise.all([loadLeaveQueue(), loadOtQueue()])
+      await Promise.all([loadLeaveQueue(), loadOtQueue(), loadStaff()])
     } else {
       await loadLeaveQueue()
       setOtRequests([])
@@ -123,14 +234,25 @@ export default function LeaveApprovalsPage({ initialTab = 'queue' }) {
   async function decideLeave(request, decision) {
     setError('')
     setNotice('')
+    const note = notes[request.id] || ''
+    if (decision === 'returned' && !note.trim()) {
+      setNoteErrors((current) => ({
+        ...current,
+        [request.id]: 'Add a comment explaining what to fix or attach.',
+      }))
+      return
+    }
+    setNoteErrors((current) => {
+      if (!current[request.id]) return current
+      const next = { ...current }
+      delete next[request.id]
+      return next
+    })
     setBusyId(request.id)
     try {
       await api(`/api/leaves/${request.id}/decision`, {
         method: 'POST',
-        body: {
-          decision,
-          note: notes[request.id] || '',
-        },
+        body: { decision, note },
       })
       await loadLeaveQueue()
       if (tab === 'history' && historyKind === 'leave') await loadLeaveHistory()
@@ -139,7 +261,9 @@ export default function LeaveApprovalsPage({ initialTab = 'queue' }) {
           ? (user.role === 'finance'
             ? 'Approved. Leave days were written to the attendance sheet.'
             : 'Approved and sent to the next stage.')
-          : 'Request rejected.',
+          : decision === 'returned'
+            ? 'Sent back to the employee with your comment.'
+            : 'Request rejected.',
       )
     } catch (err) {
       setError(err.message)
@@ -174,25 +298,64 @@ export default function LeaveApprovalsPage({ initialTab = 'queue' }) {
     }
   }
 
+  async function grantOvertime(event) {
+    event.preventDefault()
+    setError('')
+    setNotice('')
+    if (!grantEmployeeId) {
+      setError('Choose an employee')
+      return
+    }
+    if (!grantDate) {
+      setError('Choose a date')
+      return
+    }
+    setGranting(true)
+    try {
+      await api('/api/overtime', {
+        method: 'POST',
+        body: {
+          employeeId: grantEmployeeId,
+          date: toISODate(grantDate),
+          hours: Number(grantHours),
+          reason: grantReason,
+        },
+      })
+      setGrantDate(null)
+      setGrantHours('2')
+      setGrantReason('')
+      setNotice('Overtime granted. Employee can clock those hours to earn OT credit.')
+      if (tab === 'history' && historyKind === 'ot') await loadOtHistory()
+      else await loadOtHistory().catch(() => {})
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setGranting(false)
+    }
+  }
+
   function renderOtCard(request) {
     return (
       <div key={request.id} className="rounded-xl border border-border bg-background px-4 py-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-foreground">
-              {request.employee?.name || 'Employee'}
-            </p>
-            <p className="mt-1 text-xs text-muted">
-              {request.employee?.department?.name || 'No department'}
-              {request.employee?.jobTitle ? ` · ${request.employee.jobTitle}` : ''}
-            </p>
-          </div>
+          <EmployeeIdentity employee={request.employee} />
           <Badge tone="accent">{request.hours}h OT</Badge>
         </div>
-        <p className="mt-3 text-sm text-foreground">
-          {formatDate(parseISODate(request.date))}
-        </p>
+        <p className="mt-3 text-sm text-foreground">{formatDate(parseISODate(request.date))}</p>
         {request.reason ? <p className="mt-2 text-sm text-muted">{request.reason}</p> : null}
+        {request.approvals?.length ? (
+          <ol className="mt-3 space-y-1 border-t border-border pt-3 text-xs text-muted">
+            {request.approvals.map((step, index) => (
+              <li key={`${request.id}-ot-${index}`}>
+                <span className="font-medium text-foreground">
+                  {step.role}{step.userName ? ` · ${step.userName}` : ''}
+                </span>
+                {' · '}{step.decision}
+                {step.note ? ` · “${step.note}”` : ''}
+              </li>
+            ))}
+          </ol>
+        ) : null}
         <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
           <div className="min-w-0 flex-1">
             <Input
@@ -228,8 +391,8 @@ export default function LeaveApprovalsPage({ initialTab = 'queue' }) {
         title={ROLE_TITLE[user.role] || 'Leave approvals'}
         description={
           isHod
-            ? 'Leave and overtime for your department appear in Queue. OT hours credit after clock-out.'
-            : 'Review new requests, then open History for the full approval trail.'
+            ? 'Grant overtime for your team, then review leave requests. Send back if documents or details are missing.'
+            : 'Review requests, send back with comments if needed, then open History for the full trail.'
         }
       />
       {error ? <Alert className="mt-6" tone="danger">{error}</Alert> : null}
@@ -265,18 +428,55 @@ export default function LeaveApprovalsPage({ initialTab = 'queue' }) {
 
       {tab === 'queue' ? (
         <div className="mt-6 flex flex-col gap-6">
-          {/* Overtime first for HOD so it is not missed under leave */}
           {isHod ? (
             <Card>
               <CardHeader>
+                <CardTitle>Grant overtime</CardTitle>
+                <CardDescription>Only HOD can give OT. The grant is approved immediately; credit comes after they clock the hours.</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <form className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" onSubmit={grantOvertime}>
+                  <Select
+                    label="Employee"
+                    value={grantEmployeeId}
+                    onChange={setGrantEmployeeId}
+                    options={staff.map((person) => ({
+                      value: person.id,
+                      label: `${person.name}${person.department?.name ? ` · ${person.department.name}` : ''}`,
+                    }))}
+                  />
+                  <DatePicker label="Date" required value={grantDate} onChange={setGrantDate} />
+                  <Input
+                    label="Hours"
+                    type="number"
+                    min="0.25"
+                    max="24"
+                    step="0.25"
+                    required
+                    value={grantHours}
+                    onChange={(event) => setGrantHours(event.target.value)}
+                  />
+                  <Input
+                    label="Reason"
+                    value={grantReason}
+                    onChange={(event) => setGrantReason(event.target.value)}
+                    hint="Optional"
+                  />
+                  <div className="sm:col-span-2 xl:col-span-4">
+                    <Button type="submit" loading={granting}>Grant overtime</Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {isHod && otRequests.length > 0 ? (
+            <Card>
+              <CardHeader>
                 <CardTitle>Overtime queue</CardTitle>
-                <CardDescription>Prior approval for overtime in departments you head.</CardDescription>
+                <CardDescription>Legacy pending OT requests (employees can no longer self-request).</CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-4">
-                {loading ? <p className="text-sm text-muted">Loading overtime…</p> : null}
-                {!loading && otRequests.length === 0 ? (
-                  <p className="text-sm text-muted">No overtime requests waiting.</p>
-                ) : null}
                 {otRequests.map(renderOtCard)}
               </CardContent>
             </Card>
@@ -286,9 +486,10 @@ export default function LeaveApprovalsPage({ initialTab = 'queue' }) {
             <CardHeader>
               <CardTitle>{isHod ? 'Leave queue' : 'Queue'}</CardTitle>
               <CardDescription>
-                {user.role === 'hod' && 'Leave requests for departments you head.'}
+                {user.role === 'hod' && 'Leave requests waiting for you.'}
                 {user.role === 'hr' && 'Showing requests waiting for HR.'}
                 {user.role === 'finance' && 'Final approval writes leave onto the attendance sheet.'}
+                {user.role === 'employee' && 'Leave requests waiting for your approval.'}
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-4">
@@ -305,17 +506,10 @@ export default function LeaveApprovalsPage({ initialTab = 'queue' }) {
                   )}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className={cn('text-sm font-semibold', request.exceedsBalance ? 'text-danger-dark' : 'text-foreground')}>
-                        {request.employee?.name || 'Employee'}
-                        {request.exceedsBalance ? ' · exceeds balance' : ''}
-                      </p>
-                      <p className="mt-1 text-xs text-muted">
-                        {request.employee?.department?.name || 'No department'}
-                        {request.employee?.jobTitle ? ` · ${request.employee.jobTitle}` : ''}
-                      </p>
-                    </div>
-                    <Badge tone={request.exceedsBalance ? 'danger' : 'primary'}>{request.typeLabel}</Badge>
+                    <EmployeeIdentity employee={request.employee} exceedsBalance={request.exceedsBalance} />
+                    <Badge tone={request.exceedsBalance ? 'danger' : 'primary'}>
+                      {request.type} · {request.typeLabel}
+                    </Badge>
                   </div>
 
                   <p className="mt-3 text-sm text-foreground">
@@ -324,30 +518,56 @@ export default function LeaveApprovalsPage({ initialTab = 'queue' }) {
                   </p>
                   {request.reason ? <p className="mt-2 text-sm text-muted">{request.reason}</p> : null}
                   {request.attachments?.length ? (
-                    <p className="mt-2 text-xs text-muted">
-                      Medical file (name only): {request.attachments.map((item) => item.name).join(', ')}
-                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <span className="text-xs text-muted">Attachment:</span>
+                      {request.attachments.map((item) => (
+                        <button
+                          key={`${request.id}-${item.url}`}
+                          type="button"
+                          className="text-xs font-medium text-primary underline-offset-2 hover:underline"
+                          onClick={() => {
+                            openAuthenticatedFile(item.url).catch((err) => {
+                              setError(err.message)
+                            })
+                          }}
+                        >
+                          {item.name || 'file'}
+                        </button>
+                      ))}
+                    </div>
                   ) : null}
 
-                  {/* All leave categories in the same request box for every approval level */}
                   <LeaveBalanceBox balances={request.balances} highlightType={request.type} />
-
-                  {request.approvals?.length ? (
-                    <p className="mt-2 text-xs text-muted">
-                      Trail: {request.approvals.map((step) => `${step.role} ${step.decision}`).join(' → ')}
-                    </p>
-                  ) : null}
+                  <ApprovalTrail request={request} />
 
                   <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
                     <div className="min-w-0 flex-1">
                       <Input
-                        label="Note"
+                        label="Comment"
                         value={notes[request.id] || ''}
-                        onChange={(event) => setNotes((current) => ({ ...current, [request.id]: event.target.value }))}
-                        hint="Optional comment for the trail"
+                        onChange={(event) => {
+                          const value = event.target.value
+                          setNotes((current) => ({ ...current, [request.id]: value }))
+                          if (noteErrors[request.id]) {
+                            setNoteErrors((current) => {
+                              const next = { ...current }
+                              delete next[request.id]
+                              return next
+                            })
+                          }
+                        }}
+                        error={noteErrors[request.id] || undefined}
+                        hint={noteErrors[request.id] ? undefined : 'Required when sending back (ask for documents or changes)'}
                       />
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="outline"
+                        disabled={busyId === request.id}
+                        onClick={() => decideLeave(request, 'returned')}
+                      >
+                        Send back
+                      </Button>
                       <Button
                         variant="outline"
                         disabled={busyId === request.id}
@@ -395,7 +615,7 @@ export default function LeaveApprovalsPage({ initialTab = 'queue' }) {
             <Card>
               <CardHeader>
                 <CardTitle>Overtime history</CardTitle>
-                <CardDescription>Approved and rejected OT for your departments.</CardDescription>
+                <CardDescription>Granted and decided OT for your departments.</CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-3">
                 {historyLoading ? <p className="text-sm text-muted">Loading history…</p> : null}
@@ -409,10 +629,18 @@ export default function LeaveApprovalsPage({ initialTab = 'queue' }) {
                         <p className="text-sm font-semibold text-foreground">
                           {request.employee?.name || 'Employee'}
                           <span className="font-normal text-muted">
-                            {' '}· {formatDate(parseISODate(request.date))} · {request.hours}h
+                            {' '}· {request.employee?.email || ''}
+                            {' · '}{formatDate(parseISODate(request.date))} · {request.hours}h
                           </span>
                         </p>
                         {request.reason ? <p className="mt-1 text-sm text-muted">{request.reason}</p> : null}
+                        {request.approvals?.length ? (
+                          <p className="mt-1 text-xs text-muted">
+                            {request.approvals.map((step) => (
+                              `${step.userName || step.role} · ${step.decision}${step.note ? ` · ${step.note}` : ''}`
+                            )).join(' → ')}
+                          </p>
+                        ) : null}
                         {request.creditedHours > 0 ? (
                           <p className="mt-1 text-xs text-muted">Credited {request.creditedHours}h</p>
                         ) : null}
@@ -429,7 +657,7 @@ export default function LeaveApprovalsPage({ initialTab = 'queue' }) {
             <Card>
               <CardHeader>
                 <CardTitle>Leave history</CardTitle>
-                <CardDescription>Past and in-progress leave for your scope, with who approved or rejected.</CardDescription>
+                <CardDescription>Past and in-progress leave for your scope, with who approved, rejected, or sent back.</CardDescription>
               </CardHeader>
               <CardContent>
                 {historyLoading ? <p className="text-sm text-muted">Loading history…</p> : (

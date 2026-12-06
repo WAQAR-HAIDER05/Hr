@@ -1,5 +1,5 @@
 /**
- * Leave balance strip shown inside each leave request card
+ * Leave balance strip for Amra request set: V U S M PF OVL E PT
  * (employee, HOD, HR, finance — all levels).
  */
 import { cn } from '../design-system'
@@ -36,10 +36,9 @@ export function LeaveBalanceBox({ balances, highlightType = '' }) {
       warn: (balances.sickRemaining ?? 0) < 0,
     },
     {
-      key: 'comp',
-      label: 'Comp days',
-      value: String(balances.compensatoryAvailable ?? 0),
-      warn: (balances.compensatoryAvailable ?? 0) < 0,
+      key: 'U',
+      label: 'Unpaid',
+      value: String(balances.unpaidUsed ?? 0),
     },
     {
       key: 'E',
@@ -47,20 +46,16 @@ export function LeaveBalanceBox({ balances, highlightType = '' }) {
       value: String(balances.emergencyUsed ?? 0),
     },
     {
-      key: 'I',
-      label: 'Injury',
-      value: String(balances.workInjuryUsed ?? 0),
-    },
-    {
-      key: 'Ab',
-      label: 'Absence',
-      value: String(balances.absenceUsed ?? 0),
-    },
-    {
       key: 'OVL',
       label: 'OT hours',
       value: String(balances.otHoursAvailable ?? 0),
       warn: (balances.otHoursAvailable ?? 0) < 0,
+    },
+    {
+      key: 'PT',
+      label: 'Public Taken / Comp',
+      value: `${balances.publicTakenUsed ?? 0} / ${balances.compensatoryAvailable ?? 0}`,
+      warn: (balances.compensatoryAvailable ?? 0) < 0,
     },
   ]
 

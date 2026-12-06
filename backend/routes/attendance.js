@@ -1,10 +1,13 @@
 const express = require('express');
 const Attendance = require('../models/Attendance');
 const Company = require('../models/Company');
+const Department = require('../models/Department');
+const OvertimeRequest = require('../models/OvertimeRequest');
 const PublicHoliday = require('../models/PublicHoliday');
+const TimePunch = require('../models/TimePunch');
 const User = require('../models/User');
 const { asyncHandler, companyIdOf, requireAuth, requireRole } = require('../middleware/auth');
-const { cleanText, isISODate } = require('../utils/validators');
+const { cleanText, isISODate, todayISO } = require('../utils/validators');
 const {
   allowedCodes,
   balanceAfterChange,
@@ -18,6 +21,7 @@ const {
   isMonth,
   normalizeCode,
   publicCatalog,
+  resolveCell,
   weekendDaysOf,
   normalizeWeekendDays,
 } = require('../utils/attendanceCodes');
@@ -26,8 +30,10 @@ const { OVL_HOURS_PER_DAY, otHourBalance } = require('../utils/otBalance');
 const { punchesForMonth } = require('../utils/punches');
 const mongoose = require('mongoose');
 
+const STAFF_ROLES = ['employee', 'hod', 'hr', 'finance'];
+
 const router = express.Router();
-const BALANCE_CODES = ['OW', 'OT', 'PW', 'V', 'S', 'M', 'PF', 'E', 'I', 'Ab', 'OVL'];
+const BALANCE_CODES = ['OW', 'OT', 'PW', 'PT', 'V', 'S', 'M', 'PF', 'E', 'U', 'I', 'Ab', 'OVL'];
 
 function requireCompany(req, res) {
   const companyId = companyIdOf(req.user);
@@ -161,6 +167,439 @@ router.get('/me', requireAuth, requireRole('employee'), asyncHandler(async (req,
     days: sheet.days,
     policy: sheet.policy,
     row,
+  });
+}));
+
+const LEAVE_CODES = new Set(['V', 'S', 'U', 'M', 'PF', 'E', 'I', 'PT', 'OT', 'OVL']);
+const WORK_CODES = new Set(['P', 'WR', 'W', 'PW', 'OW']);
+
+function addDaysISO(isoDate, delta) {
+  const [year, month, day] = isoDate.split('-').map(Number);
+  const date = new Date(year, month - 1, day + delta);
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${m}-${d}`;
+}
+
+/** Monday-start week containing isoDate. */
+function weekRangeContaining(isoDate) {
+  const [year, month, day] = isoDate.split('-').map(Number);
+  const date = new Date(year, month - 1, day);
+  const weekday = date.getDay(); // 0 Sun … 6 Sat
+  const offsetToMonday = weekday === 0 ? -6 : 1 - weekday;
+  const start = addDaysISO(isoDate, offsetToMonday);
+  const end = addDaysISO(start, 6);
+  return { start, end };
+}
+
+function isYear(value) {
+  return /^\d{4}$/.test(String(value || '')) && Number(value) >= 2000 && Number(value) <= 2100;
+}
+
+function formatWeekLabel(start, end, today) {
+  const thisWeek = weekRangeContaining(today);
+  if (start === thisWeek.start) return 'This week';
+  const lastEnd = addDaysISO(thisWeek.start, -1);
+  const lastStart = addDaysISO(lastEnd, -6);
+  if (start === lastStart) return 'Last week';
+  return `${start} → ${end}`;
+}
+
+function resolveDashboardRange(query, today) {
+  const period = String(query.period || 'month').trim().toLowerCase();
+
+  if (period === 'week' || period === 'this_week' || period === 'last_week') {
+    let start;
+    let end;
+    if (period === 'last_week') {
+      const thisWeek = weekRangeContaining(today);
+      end = addDaysISO(thisWeek.start, -1);
+      start = addDaysISO(end, -6);
+    } else if (period === 'this_week') {
+      ({ start, end } = weekRangeContaining(today));
+    } else {
+      const rawWeek = String(query.week || today).trim();
+      const anchor = isISODate(rawWeek) ? rawWeek : today;
+      ({ start, end } = weekRangeContaining(anchor));
+    }
+    if (end > today) end = today;
+    return {
+      period: 'week',
+      start,
+      end,
+      week: start,
+      month: end.slice(0, 7),
+      year: end.slice(0, 4),
+      label: formatWeekLabel(start, end, today),
+    };
+  }
+
+  if (period === 'year') {
+    let year = String(query.year || today.slice(0, 4));
+    if (!isYear(year)) year = today.slice(0, 4);
+    const start = `${year}-01-01`;
+    const yearEnd = `${year}-12-31`;
+    const end = year === today.slice(0, 4) ? today : yearEnd;
+    return {
+      period: 'year',
+      start,
+      end,
+      year,
+      month: end.slice(0, 7),
+      label: year,
+    };
+  }
+
+  // month (default) — also accepts legacy this_month / today
+  if (period === 'today') {
+    return {
+      period: 'month',
+      start: today,
+      end: today,
+      month: today.slice(0, 7),
+      year: today.slice(0, 4),
+      label: 'Today',
+    };
+  }
+
+  let month = String(query.month || today.slice(0, 7));
+  if (!isMonth(month)) month = today.slice(0, 7);
+  const days = daysOfMonth(month);
+  const start = days[0];
+  const monthEnd = days[days.length - 1];
+  const end = month === today.slice(0, 7) ? today : monthEnd;
+  const label = month === today.slice(0, 7) ? 'This month' : month;
+  return {
+    period: 'month',
+    start,
+    end,
+    month,
+    year: month.slice(0, 4),
+    label,
+  };
+}
+
+function publicPerson(employee, extra = {}) {
+  const department = employee.department && employee.department._id
+    ? { id: String(employee.department._id), name: employee.department.name || '' }
+    : employee.department
+      ? { id: String(employee.department), name: '' }
+      : null;
+  return {
+    id: String(employee._id),
+    name: employee.name || '',
+    jobTitle: employee.jobTitle || '',
+    department,
+    ...extra,
+  };
+}
+
+/**
+ * Attendance dashboard — company admin only.
+ * Query: period=month|week|year
+ *        &month=YYYY-MM&week=YYYY-MM-DD&year=YYYY
+ */
+router.get('/dashboard', requireAuth, requireRole('company'), asyncHandler(async (req, res) => {
+  const companyId = requireCompany(req, res);
+  if (!companyId) return undefined;
+
+  const today = todayISO();
+  const range = resolveDashboardRange(req.query, today);
+  const asOf = range.end > today ? today : range.end;
+  const liveToday = asOf === today;
+
+  const company = await Company.findById(companyId);
+  const weekendDays = weekendDaysOf(company);
+
+  let scope = 'company';
+  let departments = [];
+  let employees;
+
+  if (req.user.role === 'hod') {
+    scope = 'department';
+    let headed = await Department.find({ company: companyId, head: req.user._id }).select('_id name');
+    if (headed.length === 0) {
+      const ownDeptId = req.user.department?._id || req.user.department || null;
+      if (ownDeptId) {
+        const dept = await Department.findOne({ _id: ownDeptId, company: companyId });
+        if (dept) {
+          dept.head = req.user._id;
+          await dept.save();
+          headed = [dept];
+        }
+      }
+    }
+    departments = headed.map((department) => ({
+      id: String(department._id),
+      name: department.name || '',
+    }));
+    const departmentIds = headed.map((department) => department._id);
+    employees = await User.find({
+      company: companyId,
+      role: { $in: STAFF_ROLES },
+      department: { $in: departmentIds },
+    })
+      .select('_id name jobTitle department')
+      .populate('department', 'name')
+      .sort({ name: 1 });
+  } else {
+    employees = await User.find({
+      company: companyId,
+      role: { $in: STAFF_ROLES },
+    })
+      .select('_id name jobTitle department')
+      .populate('department', 'name')
+      .sort({ name: 1 });
+  }
+
+  const employeeIds = employees.map((employee) => employee._id);
+  const employeeById = new Map(employees.map((employee) => [String(employee._id), employee]));
+  const employeeCount = employeeIds.length;
+
+  const emptyPeople = {
+    onDuty: [],
+    onLeave: [],
+    notOnLeave: [],
+    onVacation: [],
+    onSick: [],
+    onUnpaid: [],
+    onPh: [],
+    onOff: [],
+    overtime: [],
+  };
+
+  if (employeeCount === 0) {
+    return res.json({
+      success: true,
+      scope,
+      period: range.period,
+      periodLabel: range.label,
+      startDate: range.start,
+      endDate: range.end,
+      asOf,
+      month: range.month || asOf.slice(0, 7),
+      week: range.week || null,
+      year: range.year || asOf.slice(0, 4),
+      departments,
+      employeeCount: 0,
+      live: { onDuty: 0 },
+      snapshot: {
+        onDuty: 0,
+        onLeave: 0,
+        notOnLeave: 0,
+        onVacation: 0,
+        onPh: 0,
+        onUnpaid: 0,
+        onSick: 0,
+        onOff: 0,
+        approvedOt: 0,
+      },
+      periodTotals: {
+        workedOtHours: 0,
+        workedHours: 0,
+        takenVacation: 0,
+        takenPh: 0,
+        takenSick: 0,
+        takenUnpaid: 0,
+        approvedOtCount: 0,
+      },
+      people: emptyPeople,
+      // Backward-compatible aliases used by older UI
+      today: {
+        onDuty: 0,
+        onVacation: 0,
+        onPh: 0,
+        onUnpaid: 0,
+        onSick: 0,
+        onOff: 0,
+        approvedOtToday: 0,
+      },
+      monthToDate: {
+        workedOtHours: 0,
+        workedHours: 0,
+        takenVacation: 0,
+        takenPh: 0,
+        takenSick: 0,
+        takenUnpaid: 0,
+      },
+    });
+  }
+
+  const [holidaysInRange, asOfAttendance, openPunches, rangeAttendance, otAsOf, otInRange] = await Promise.all([
+    PublicHoliday.find({
+      company: companyId,
+      date: { $gte: range.start, $lte: range.end },
+    }).select('date'),
+    Attendance.find({
+      employee: { $in: employeeIds },
+      date: asOf,
+    }).select('employee code'),
+    liveToday
+      ? TimePunch.find({
+        employee: { $in: employeeIds },
+        date: today,
+        clockOut: null,
+      }).select('employee')
+      : Promise.resolve([]),
+    Attendance.find({
+      employee: { $in: employeeIds },
+      date: { $gte: range.start, $lte: range.end },
+    }).select('employee date code hours'),
+    OvertimeRequest.find({
+      company: companyId,
+      employee: { $in: employeeIds },
+      date: asOf,
+      status: 'approved',
+    })
+      .select('employee date hours creditedHours workedHours')
+      .populate('employee', 'name jobTitle department'),
+    OvertimeRequest.find({
+      company: companyId,
+      employee: { $in: employeeIds },
+      date: { $gte: range.start, $lte: range.end },
+      status: 'approved',
+    })
+      .select('employee date hours creditedHours workedHours')
+      .populate('employee', 'name jobTitle department'),
+  ]);
+
+  const holidayDatesRange = new Set(holidaysInRange.map((holiday) => holiday.date));
+  const holidayDatesAsOf = new Set(holidayDatesRange.has(asOf) ? [asOf] : []);
+  const attendanceAsOf = new Map(asOfAttendance.map((row) => [String(row.employee), row]));
+  const onDutyIds = new Set(openPunches.map((punch) => String(punch.employee)));
+
+  const people = {
+    onDuty: [],
+    onLeave: [],
+    notOnLeave: [],
+    onVacation: [],
+    onSick: [],
+    onUnpaid: [],
+    onPh: [],
+    onOff: [],
+    overtime: [],
+  };
+
+  for (const employee of employees) {
+    const id = String(employee._id);
+    const record = attendanceAsOf.get(id) || null;
+    const cell = resolveCell(asOf, record, weekendDays, holidayDatesAsOf);
+    const person = publicPerson(employee, { code: cell.code || null });
+
+    if (onDutyIds.has(id)) people.onDuty.push(publicPerson(employee, { code: 'P', status: 'clocked_in' }));
+
+    if (cell.code === 'V') people.onVacation.push(person);
+    else if (cell.code === 'S') people.onSick.push(person);
+    else if (cell.code === 'U') people.onUnpaid.push(person);
+    else if (cell.code === 'PH') people.onPh.push(person);
+    else if (cell.code === 'O') people.onOff.push(person);
+
+    if (LEAVE_CODES.has(cell.code)) {
+      people.onLeave.push(person);
+    } else if (WORK_CODES.has(cell.code) || (!cell.code && cell.kind === 'work')) {
+      people.notOnLeave.push(person);
+    } else if (onDutyIds.has(id)) {
+      people.notOnLeave.push(person);
+    }
+  }
+
+  for (const row of otInRange) {
+    const id = String(row.employee?._id || row.employee);
+    const emp = employeeById.get(id) || (row.employee?._id ? row.employee : null);
+    if (!emp) continue;
+    people.overtime.push(publicPerson(emp, {
+      otDate: row.date,
+      otHours: Number(row.creditedHours) || Number(row.workedHours) || Number(row.hours) || 0,
+    }));
+  }
+
+  // Period totals
+  let takenVacation = 0;
+  let takenSick = 0;
+  let takenUnpaid = 0;
+  let workedHours = 0;
+  const attendanceByEmployeeDate = new Map();
+  for (const row of rangeAttendance) {
+    attendanceByEmployeeDate.set(`${String(row.employee)}:${row.date}`, row);
+    if (row.code === 'V') takenVacation += 1;
+    else if (row.code === 'S') takenSick += 1;
+    else if (row.code === 'U') takenUnpaid += 1;
+    if (row.hours != null && Number.isFinite(Number(row.hours))) {
+      workedHours += Number(row.hours);
+    }
+  }
+
+  let takenPh = 0;
+  for (const holidayDate of holidayDatesRange) {
+    if (holidayDate < range.start || holidayDate > range.end) continue;
+    for (const employee of employees) {
+      const record = attendanceByEmployeeDate.get(`${String(employee._id)}:${holidayDate}`) || null;
+      const cell = resolveCell(holidayDate, record, weekendDays, holidayDatesRange);
+      if (cell.code === 'PH') takenPh += 1;
+    }
+  }
+
+  const workedOtHours = otInRange.reduce(
+    (sum, row) => sum + (Number(row.creditedHours) || 0),
+    0,
+  );
+
+  const snapshot = {
+    onDuty: people.onDuty.length,
+    onLeave: people.onLeave.length,
+    notOnLeave: people.notOnLeave.length,
+    onVacation: people.onVacation.length,
+    onPh: people.onPh.length,
+    onUnpaid: people.onUnpaid.length,
+    onSick: people.onSick.length,
+    onOff: people.onOff.length,
+    approvedOt: otAsOf.length,
+  };
+
+  const periodTotals = {
+    workedOtHours: Math.round(workedOtHours * 100) / 100,
+    workedHours: Math.round(workedHours * 100) / 100,
+    takenVacation,
+    takenPh,
+    takenSick,
+    takenUnpaid,
+    approvedOtCount: otInRange.length,
+  };
+
+  return res.json({
+    success: true,
+    scope,
+    period: range.period,
+    periodLabel: range.label,
+    startDate: range.start,
+    endDate: range.end,
+    asOf,
+    month: range.month || asOf.slice(0, 7),
+    week: range.week || null,
+    year: range.year || asOf.slice(0, 4),
+    departments,
+    employeeCount,
+    live: { onDuty: people.onDuty.length },
+    snapshot,
+    periodTotals,
+    people,
+    today: {
+      onDuty: snapshot.onDuty,
+      onVacation: snapshot.onVacation,
+      onPh: snapshot.onPh,
+      onUnpaid: snapshot.onUnpaid,
+      onSick: snapshot.onSick,
+      onOff: snapshot.onOff,
+      approvedOtToday: snapshot.approvedOt,
+    },
+    monthToDate: {
+      workedOtHours: periodTotals.workedOtHours,
+      workedHours: periodTotals.workedHours,
+      takenVacation: periodTotals.takenVacation,
+      takenPh: periodTotals.takenPh,
+      takenSick: periodTotals.takenSick,
+      takenUnpaid: periodTotals.takenUnpaid,
+    },
   });
 }));
 

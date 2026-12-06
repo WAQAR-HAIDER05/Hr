@@ -1,17 +1,17 @@
 /**
- * Overtime requests: employee submit → HOD (or auto-approve when policy gate is off).
- * Approve/reject does not write attendance codes; credit comes from clocked hours later.
+ * Overtime: HOD grants approved OT for department staff.
+ * Employees can only view their own OT history / balance (no self-request).
+ * Credit still comes from clocked hours later.
  */
 const express = require('express');
 const mongoose = require('mongoose');
-const Company = require('../models/Company');
 const Department = require('../models/Department');
 const OvertimeRequest = require('../models/OvertimeRequest');
 const User = require('../models/User');
 const { asyncHandler, companyIdOf, requireAuth, requireRole } = require('../middleware/auth');
 const { cleanText, isISODate } = require('../utils/validators');
-const { policyOf } = require('../utils/leavePolicy');
 const { otHourBalance } = require('../utils/otBalance');
+const { chainIdsFromUser, employeeIdsWithApprover } = require('../utils/leaveApprovers');
 
 const router = express.Router();
 
@@ -162,12 +162,28 @@ router.get('/history', requireRole('hod'), asyncHandler(async (req, res) => {
   return res.json({ success: true, requests: rows.map((row) => publicOt(row)) });
 }));
 
-/** HOD: pending OT queue. */
+/** HOD: pending OT queue (first leave approver when set, else department headship). */
 router.get('/queue', requireRole('hod'), asyncHandler(async (req, res) => {
   const companyId = requireCompany(req, res);
   if (!companyId) return undefined;
 
   const { departmentIds, staffIds } = await hodScope(companyId, req.user._id);
+  const namedIds = await employeeIdsWithApprover(companyId, req.user._id);
+
+  // People who named this user first in their leave chain, or legacy unset dept staff
+  const firstApproverStaff = [];
+  const staffDocs = await User.find({
+    company: companyId,
+    _id: { $in: [...staffIds, ...namedIds] },
+  }).select('_id leaveApprovalChain leaveApprovers');
+  for (const doc of staffDocs) {
+    const chain = chainIdsFromUser(doc);
+    if (chain.length === 0) {
+      if (staffIds.some((id) => String(id) === String(doc._id))) firstApproverStaff.push(doc._id);
+      continue;
+    }
+    if (chain[0] === String(req.user._id)) firstApproverStaff.push(doc._id);
+  }
 
   // Backfill department on orphaned pending OT for this HOD's staff
   for (const departmentId of departmentIds) {
@@ -187,10 +203,7 @@ router.get('/queue', requireRole('hod'), asyncHandler(async (req, res) => {
   const rows = await OvertimeRequest.find({
     company: companyId,
     status: 'pending_hod',
-    $or: [
-      { department: { $in: departmentIds } },
-      { employee: { $in: staffIds } },
-    ],
+    employee: { $in: firstApproverStaff },
   })
     .populate(listPopulate)
     .sort({ createdAt: 1 })
@@ -199,10 +212,44 @@ router.get('/queue', requireRole('hod'), asyncHandler(async (req, res) => {
   return res.json({ success: true, requests: rows.map((row) => publicOt(row)) });
 }));
 
-/** Employee: request OT for a date + planned hours. */
-router.post('/', requireRole('employee'), asyncHandler(async (req, res) => {
+/** HOD: staff in scope (for grant-OT picker). */
+router.get('/staff', requireRole('hod'), asyncHandler(async (req, res) => {
   const companyId = requireCompany(req, res);
   if (!companyId) return undefined;
+
+  const { staffIds } = await hodScope(companyId, req.user._id);
+  const staff = await User.find({
+    _id: { $in: staffIds },
+    company: companyId,
+    role: { $in: ['employee', 'hod', 'hr', 'finance'] },
+  })
+    .select('name email jobTitle department')
+    .populate('department', 'name')
+    .sort({ name: 1 });
+
+  return res.json({
+    success: true,
+    staff: staff.map((person) => ({
+      id: String(person._id),
+      name: person.name,
+      email: person.email || '',
+      jobTitle: person.jobTitle || '',
+      department: person.department
+        ? { id: String(person.department._id), name: person.department.name || '' }
+        : null,
+    })),
+  });
+}));
+
+/** HOD: grant approved OT for a department employee. */
+router.post('/', requireRole('hod'), asyncHandler(async (req, res) => {
+  const companyId = requireCompany(req, res);
+  if (!companyId) return undefined;
+
+  const employeeId = String(req.body.employeeId || '').trim();
+  if (!mongoose.isValidObjectId(employeeId)) {
+    return res.status(400).json({ success: false, message: 'Choose an employee' });
+  }
 
   const date = String(req.body.date || '');
   if (!isISODate(date)) {
@@ -219,45 +266,64 @@ router.post('/', requireRole('employee'), asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, message: 'Reason must be 500 characters or fewer' });
   }
 
-  const departmentId = req.user.department?._id || req.user.department || null;
+  const { staffIds } = await hodScope(companyId, req.user._id);
+  const allowed = new Set(staffIds.map((id) => String(id)));
+  if (!allowed.has(employeeId)) {
+    return res.status(403).json({ success: false, message: 'That employee is not in your department' });
+  }
+
+  const employee = await User.findOne({
+    _id: employeeId,
+    company: companyId,
+    role: { $in: ['employee', 'hod', 'hr', 'finance'] },
+  }).select('name email jobTitle department');
+  if (!employee) {
+    return res.status(404).json({ success: false, message: 'Employee not found' });
+  }
+
+  const departmentId = employee.department?._id || employee.department || null;
   if (!departmentId) {
     return res.status(400).json({
       success: false,
-      message: 'Ask your company admin to assign you to a department before requesting overtime',
+      message: 'Assign this employee to a department before granting overtime',
     });
   }
 
-  // One open/approved request per employee per day
   const existing = await OvertimeRequest.findOne({
-    employee: req.user._id,
+    employee: employee._id,
     date,
     status: { $in: ['pending_hod', 'approved'] },
   });
   if (existing) {
     return res.status(409).json({
       success: false,
-      message: 'You already have an overtime request for that date',
+      message: 'This employee already has overtime for that date',
     });
   }
 
-  const company = await Company.findById(companyId);
-  const policy = policyOf(company);
-  const status = policy.overtimeRequiresHodApproval ? 'pending_hod' : 'approved';
-
   const request = await OvertimeRequest.create({
     company: companyId,
-    employee: req.user._id,
+    employee: employee._id,
     department: departmentId,
     date,
     hours: Math.round(hours * 100) / 100,
     reason,
-    status,
+    status: 'approved',
+    approvals: [{
+      role: 'hod',
+      user: req.user._id,
+      decision: 'approved',
+      note: reason ? `Granted by HOD: ${reason}` : 'Granted by HOD',
+      at: new Date(),
+    }],
   });
+
+  await request.populate(listPopulate);
 
   return res.status(201).json({
     success: true,
-    request: publicOt(request, req.user),
-    autoApproved: status === 'approved',
+    request: publicOt(request),
+    autoApproved: true,
   });
 }));
 
@@ -285,19 +351,33 @@ router.post('/:id/decision', requireRole('hod'), asyncHandler(async (req, res) =
     return res.status(400).json({ success: false, message: 'This request is not waiting for HOD approval' });
   }
 
-  const { departmentIds } = await hodScope(companyId, req.user._id);
-  const allowed = new Set(departmentIds.map((id) => String(id)));
-  const requestDeptId = request.department ? String(request.department._id || request.department) : '';
-  const employeeDeptId = request.employee?.department
-    ? String(request.employee.department._id || request.employee.department)
-    : '';
+  const employeeDoc = await User.findById(request.employee?._id || request.employee)
+    .select('leaveApprovers leaveApprovalChain department');
+  const chain = chainIdsFromUser(employeeDoc || {});
+  const firstApproverId = chain[0] || null;
 
-  if (!(requestDeptId && allowed.has(requestDeptId)) && !(employeeDeptId && allowed.has(employeeDeptId))) {
-    return res.status(403).json({ success: false, message: 'This request is not in your department' });
-  }
+  if (firstApproverId) {
+    if (firstApproverId !== String(req.user._id)) {
+      return res.status(403).json({
+        success: false,
+        message: 'This request is assigned to a different approver',
+      });
+    }
+  } else {
+    const { departmentIds } = await hodScope(companyId, req.user._id);
+    const allowed = new Set(departmentIds.map((id) => String(id)));
+    const requestDeptId = request.department ? String(request.department._id || request.department) : '';
+    const employeeDeptId = request.employee?.department
+      ? String(request.employee.department._id || request.employee.department)
+      : '';
 
-  if (!request.department && employeeDeptId && allowed.has(employeeDeptId)) {
-    request.department = request.employee.department._id || request.employee.department;
+    if (!(requestDeptId && allowed.has(requestDeptId)) && !(employeeDeptId && allowed.has(employeeDeptId))) {
+      return res.status(403).json({ success: false, message: 'This request is not in your department' });
+    }
+
+    if (!request.department && employeeDeptId && allowed.has(employeeDeptId)) {
+      request.department = request.employee.department._id || request.employee.department;
+    }
   }
 
   request.approvals.push({

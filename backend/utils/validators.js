@@ -11,7 +11,9 @@ function cleanEmail(value) {
 
 function validateGender(value) {
   const cleaned = cleanText(value).toLowerCase();
-  if (!cleaned) return { value: '' };
+  if (!cleaned) {
+    return { error: 'Choose female or male' };
+  }
   if (cleaned !== 'female' && cleaned !== 'male') {
     return { error: 'Choose female or male' };
   }
@@ -161,20 +163,65 @@ function todayISO() {
   return `${now.getFullYear()}-${month}-${day}`;
 }
 
+function publicCustomRole(role) {
+  if (!role) return null;
+  if (typeof role === 'object' && role._id) {
+    return {
+      id: String(role._id),
+      name: role.name || '',
+      kind: role.kind || '',
+    };
+  }
+  return { id: String(role), name: '', kind: '' };
+}
+
+function publicLeaveApprovalChain(user) {
+  const chain = Array.isArray(user.leaveApprovalChain) ? user.leaveApprovalChain : [];
+  if (chain.length > 0) {
+    return chain
+      .map((step) => {
+        const id = step?.user?._id || step?.user;
+        return id ? String(id) : null;
+      })
+      .filter(Boolean);
+  }
+  // Legacy fixed stages → ordered ids
+  const legacy = user.leaveApprovers || {};
+  return ['hod', 'hr', 'finance']
+    .map((stage) => {
+      const value = legacy[stage];
+      if (!value) return null;
+      return typeof value === 'object' && value._id ? String(value._id) : String(value);
+    })
+    .filter(Boolean);
+}
+
 function publicUser(user) {
   const companyDoc = user.company && typeof user.company === 'object' && user.company._id
     ? user.company
     : null;
+  const customRole = publicCustomRole(user.customRole);
+  const leaveApprovalChain = publicLeaveApprovalChain(user);
+  const fallbackRoleLabel = {
+    employee: 'Employee',
+    hod: 'HOD',
+    hr: 'HR manager',
+    finance: 'Finance manager',
+    company: 'Company',
+  }[user.role] || '';
 
   return {
     id: String(user._id),
     name: user.name,
     email: user.email,
     role: user.role,
+    roleLabel: customRole?.name || fallbackRoleLabel,
+    customRole,
     jobTitle: user.jobTitle || '',
     gender: user.gender || '',
     hireDate: user.hireDate || null,
     department: publicDepartment(user.department),
+    leaveApprovalChain,
     company: companyDoc
       ? { id: String(companyDoc._id), name: companyDoc.name }
       : user.company

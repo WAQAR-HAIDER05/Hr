@@ -10,6 +10,7 @@ const {
   validateCompanyAdminUpdate,
   validatePerson,
 } = require('../utils/validators');
+const { ensureCompanyRoles } = require('../utils/companyRoles');
 
 const router = express.Router();
 
@@ -91,6 +92,7 @@ router.post('/', asyncHandler(async (req, res) => {
     company = await Company.create({ name: companyName.value, admin: admin._id });
     admin.company = company._id;
     await admin.save();
+    await ensureCompanyRoles(company._id);
   } catch (err) {
     if (company) await Company.deleteOne({ _id: company._id });
     if (admin) await User.deleteOne({ _id: admin._id });

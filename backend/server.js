@@ -11,9 +11,11 @@ const departmentRoutes = require('./routes/departments');
 const attendanceRoutes = require('./routes/attendance');
 const timeclockRoutes = require('./routes/timeclock');
 const policyRoutes = require('./routes/policy');
-// Company admin: assign employee / HOD / HR / finance roles
+// Company admin: assign company-created roles
 const usersRoutes = require('./routes/users');
-// Leave requests: employee → HOD → HR → finance (dummy attachment metadata only)
+// Company admin: create / edit / delete named roles
+const rolesRoutes = require('./routes/roles');
+// Leave requests: employee → HOD → HR → finance (attachments saved under uploads/)
 const leaveRoutes = require('./routes/leaves');
 // Overtime requests: employee → HOD (or auto-approve); credit from clocked hours later
 const overtimeRoutes = require('./routes/overtime');
@@ -35,6 +37,7 @@ app.use('/api/attendance', attendanceRoutes);
 app.use('/api/timeclock', timeclockRoutes);
 app.use('/api/company/policy', policyRoutes);
 app.use('/api/users', usersRoutes); // User management (role assignment)
+app.use('/api/roles', rolesRoutes); // Company role catalog
 app.use('/api/leaves', leaveRoutes);
 app.use('/api/overtime', overtimeRoutes);
 
@@ -45,6 +48,18 @@ app.use((err, req, res, next) => {
   }
   if (err && err.name === 'CastError') {
     return res.status(400).json({ success: false, message: 'That record could not be found' });
+  }
+  if (err && err.name === 'MulterError') {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(400).json({ success: false, message: 'Each file must be 8 MB or smaller' });
+    }
+    if (err.code === 'LIMIT_FILE_COUNT') {
+      return res.status(400).json({ success: false, message: 'You can attach up to 5 files' });
+    }
+    return res.status(400).json({ success: false, message: err.message || 'Upload failed' });
+  }
+  if (err && /Only PDF or image files are allowed/i.test(err.message || '')) {
+    return res.status(400).json({ success: false, message: err.message });
   }
   console.error(err);
   return res.status(500).json({ success: false, message: 'Something went wrong' });

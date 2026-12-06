@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Checkbox, cn, DatePicker, Input, PageHeader, Select } from '../../design-system'
 import { api } from '../../lib/api'
-import { codeIcon, codeLook, codeTitle, currentMonth, dayKind, parseISODate, toISODate, WEEKDAYS } from '../../lib/attendance'
+import { codeLook, codeTitle, currentMonth, dayKind, parseISODate, toISODate, WEEKDAYS } from '../../lib/attendance'
 import { formatDate } from '../../design-system/utils/date'
 import { DashboardShell } from '../../components/DashboardShell'
 import { AttendanceGrid } from '../../components/AttendanceGrid'
@@ -264,9 +264,11 @@ export default function AttendancePage() {
 
   const selectedRow = filteredSheetRows.find((row) => row.employee.id === selected?.employeeId) || null
   const selectedCell = selectedRow?.cells[selected?.date] || null
-  const allowed = sheet && selectedCell
-    ? sheet.codes.filter((item) => item.kind === selectedCell.kind)
-    : []
+  // Show the full legend below; only codes matching this day type are clickable
+  const markCodes = sheet?.codes || []
+  const allowedKinds = selectedCell ? new Set(
+    markCodes.filter((item) => item.kind === selectedCell.kind).map((item) => item.code),
+  ) : new Set()
 
   function clearSheetFilters() {
     setSheetEmployeeId('')
@@ -398,7 +400,7 @@ export default function AttendancePage() {
 
               {loading ? <p className="text-sm text-muted">Loading the sheet…</p> : null}
               {!loading && sheet && sheet.rows.length === 0 ? (
-                <p className="text-sm text-muted">Register an employee on the Team page before marking the sheet.</p>
+                <p className="text-sm text-muted">Register a user on Add User before marking the sheet.</p>
               ) : null}
               {!loading && sheet && filteredSheetRows.length === 0 ? (
                 <p className="text-sm text-muted">No employees match the sheet filters.</p>
@@ -419,18 +421,19 @@ export default function AttendancePage() {
                   </p>
                   <p className="mt-1 text-xs text-muted">{codeTitle(selectedCell.code, selectedCell.source)}</p>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    {allowed.map((item) => {
-                      const Icon = codeIcon(item.code)
+                    {markCodes.map((item) => {
+                      const allowed = allowedKinds.has(item.code)
+                      const selectedCode = selectedCell.code === item.code
                       return (
                         <Button
                           key={item.code}
                           size="sm"
-                          variant={selectedCell.code === item.code ? 'primary' : 'outline'}
-                          disabled={marking}
+                          variant={selectedCode ? 'primary' : 'outline'}
+                          disabled={marking || !allowed}
+                          title={allowed ? item.description : `${item.label} is not used on this day type`}
                           onClick={() => mark(item.code)}
                         >
-                          <span className={cn('inline-flex size-6 items-center justify-center gap-0.5 border border-border text-[10px] font-semibold', codeLook(item.code).className)}>
-                            {Icon ? <Icon className="size-3 shrink-0" aria-hidden="true" /> : null}
+                          <span className={cn('inline-flex h-6 min-w-6 items-center justify-center border border-border px-1 text-[10px] font-semibold', codeLook(item.code).className)}>
                             {item.code}
                           </span>
                           {item.label}

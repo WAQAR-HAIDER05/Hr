@@ -138,7 +138,7 @@ router.post('/clock-in', requireRole('employee'), asyncHandler(async (req, res) 
   const kind = dayKind(date, weekendDays, holidayDates);
 
   const existing = await Attendance.findOne({ employee: req.user._id, date });
-  const leaveCodes = new Set(['V', 'S', 'M', 'PF', 'U', 'E', 'I', 'Ab', 'OT', 'OVL', 'PH', 'O']);
+  const leaveCodes = new Set(['V', 'S', 'M', 'PF', 'U', 'E', 'I', 'Ab', 'OT', 'OVL', 'PH', 'PT', 'O']);
   if (existing && leaveCodes.has(existing.code)) {
     return res.status(400).json({
       success: false,

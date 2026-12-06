@@ -1,21 +1,27 @@
 /**
  * Company user management API.
- * Company admins list staff and assign roles: employee | hod | hr | finance.
- * Assigning HOD also sets Department.head for the chosen department.
+ * Assigns company-created roles (by roleId). System kind on the user drives leave/OT routing.
  */
 const express = require('express');
 const mongoose = require('mongoose');
 const Department = require('../models/Department');
+const Role = require('../models/Role');
 const User = require('../models/User');
 const { asyncHandler, companyIdOf, requireAuth, requireRole } = require('../middleware/auth');
 const { publicUser } = require('../utils/validators');
+const {
+  KIND_META,
+  backfillUserCustomRoles,
+  ensureCompanyRoles,
+  publicRole,
+} = require('../utils/companyRoles');
 
 const router = express.Router();
 
-// Roles a company admin may assign (not company/super_admin)
-const ASSIGNABLE_ROLES = ['employee', 'hod', 'hr', 'finance'];
-// Staff accounts shown on the User management page
 const STAFF_ROLES = ['employee', 'hod', 'hr', 'finance'];
+const COMPANY_UNIQUE_KINDS = KIND_META
+  .filter((item) => item.unique === 'company')
+  .map((item) => item.value);
 
 router.use(requireAuth, requireRole('company'));
 
@@ -36,25 +42,66 @@ async function clearHeadWhereUser(companyId, userId) {
   );
 }
 
-/** GET /api/users — list staff + departments for the role assignment UI. */
+/** Demote the previous department head so a department never keeps two HODs. */
+async function demotePreviousHod(companyId, department, nextHodId) {
+  const previousHeadId = department.head ? String(department.head) : null;
+  if (!previousHeadId || previousHeadId === String(nextHodId)) return;
+
+  const previous = await User.findOne({
+    _id: previousHeadId,
+    company: companyId,
+    role: 'hod',
+  });
+  if (!previous) return;
+
+  const employeeRole = await Role.findOne({
+    company: companyId,
+    kind: 'employee',
+    active: true,
+  }).sort({ createdAt: 1 });
+
+  previous.role = 'employee';
+  previous.customRole = employeeRole ? employeeRole._id : null;
+  await previous.save();
+}
+
+/** GET /api/users — list staff + assignable company roles. */
 router.get('/', asyncHandler(async (req, res) => {
   const companyId = requireCompany(req, res);
   if (!companyId) return undefined;
 
+  await ensureCompanyRoles(companyId);
+  await backfillUserCustomRoles(companyId);
+
   const users = await User.find({ company: companyId, role: { $in: STAFF_ROLES } })
     .populate('department', 'name head')
+    .populate('customRole', 'name kind active')
     .sort({ name: 1 });
 
   const departments = await Department.find({ company: companyId }).sort({ name: 1 });
+  const roles = await Role.find({ company: companyId, active: true }).sort({ kind: 1, name: 1 });
+
   const headByDepartment = new Map(
     departments
       .filter((department) => department.head)
       .map((department) => [String(department._id), String(department.head)]),
   );
 
+  const occupied = {
+    hr: null,
+    finance: null,
+    hodByDepartment: Object.fromEntries(headByDepartment),
+  };
+  for (const user of users) {
+    if (user.role === 'hr' && !occupied.hr) occupied.hr = String(user._id);
+    if (user.role === 'finance' && !occupied.finance) occupied.finance = String(user._id);
+  }
+
   return res.json({
     success: true,
-    roles: ASSIGNABLE_ROLES,
+    roles: roles.map(publicRole),
+    kinds: KIND_META,
+    occupied,
     departments: departments.map((department) => ({
       id: String(department._id),
       name: department.name,
@@ -62,7 +109,6 @@ router.get('/', asyncHandler(async (req, res) => {
     })),
     users: users.map((user) => ({
       ...publicUser(user),
-      // True when this user is Department.head for their department
       isDepartmentHead: user.department
         ? headByDepartment.get(String(user.department._id || user.department)) === String(user._id)
         : false,
@@ -70,7 +116,7 @@ router.get('/', asyncHandler(async (req, res) => {
   });
 }));
 
-/** PATCH /api/users/:id — change role and department; HOD becomes department head. */
+/** PATCH /api/users/:id — assign a company role (+ department when needed). */
 router.patch('/:id', asyncHandler(async (req, res) => {
   const companyId = requireCompany(req, res);
   if (!companyId) return undefined;
@@ -89,10 +135,22 @@ router.patch('/:id', asyncHandler(async (req, res) => {
     return res.status(404).json({ success: false, message: 'User not found' });
   }
 
-  const role = String(req.body.role || '').trim().toLowerCase();
-  if (!ASSIGNABLE_ROLES.includes(role)) {
-    return res.status(400).json({ success: false, message: 'Choose employee, HOD, HR, or finance' });
+  const roleId = String(req.body.roleId ?? '').trim();
+  if (!mongoose.isValidObjectId(roleId)) {
+    return res.status(400).json({ success: false, message: 'Choose a role from the list' });
   }
+
+  const customRole = await Role.findOne({
+    _id: roleId,
+    company: companyId,
+    active: true,
+  });
+  if (!customRole) {
+    return res.status(400).json({ success: false, message: 'Choose a role from the list' });
+  }
+
+  const kind = customRole.kind;
+  const kindMeta = KIND_META.find((item) => item.value === kind);
 
   let department = null;
   const departmentId = String(req.body.departmentId ?? '').trim();
@@ -106,22 +164,38 @@ router.patch('/:id', asyncHandler(async (req, res) => {
     }
   }
 
-  // HOD must be tied to a department so leave routing knows which queue they own
-  if (role === 'hod' && !department) {
-    return res.status(400).json({ success: false, message: 'Assign a department when setting HOD' });
+  if (kindMeta?.requiresDepartment && !department) {
+    return res.status(400).json({ success: false, message: 'Assign a department for this role' });
   }
 
-  user.role = role;
+  if (COMPANY_UNIQUE_KINDS.includes(kind)) {
+    const existing = await User.findOne({
+      company: companyId,
+      role: kind,
+      _id: { $ne: user._id },
+    }).select('name');
+    if (existing) {
+      return res.status(409).json({
+        success: false,
+        message: `${customRole.name} is already filled by ${existing.name}. Demote them first.`,
+      });
+    }
+  }
+
+  if (kind === 'hod' && department) {
+    await demotePreviousHod(companyId, department, user._id);
+  }
+
+  user.role = kind;
+  user.customRole = customRole._id;
   user.department = department ? department._id : null;
   await user.save();
 
-  // Always clear old head links first, then set new HOD head if needed
   await clearHeadWhereUser(companyId, user._id);
-  if (role === 'hod' && department) {
+  if (kind === 'hod' && department) {
     department.head = user._id;
     await department.save();
 
-    // Attach stuck pending leave (no department) for staff already in this department
     const LeaveRequest = require('../models/LeaveRequest');
     const empIds = await User.find({
       company: companyId,
@@ -140,13 +214,15 @@ router.patch('/:id', asyncHandler(async (req, res) => {
     }
   }
 
-  const refreshed = await User.findById(user._id).populate('department', 'name');
+  const refreshed = await User.findById(user._id)
+    .populate('department', 'name')
+    .populate('customRole', 'name kind active');
 
   return res.json({
     success: true,
     user: {
       ...publicUser(refreshed),
-      isDepartmentHead: Boolean(role === 'hod' && department),
+      isDepartmentHead: Boolean(kind === 'hod' && department),
     },
   });
 }));

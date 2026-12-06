@@ -1,6 +1,7 @@
 /**
  * Company Team API — register and edit employees.
  * New accounts are always role=employee; promote them on User management.
+ * Leave approvers are an ordered list of any staff (Manager, HOD, HR, …).
  */
 const express = require('express');
 const bcrypt = require('bcryptjs');
@@ -9,6 +10,14 @@ const Department = require('../models/Department');
 const User = require('../models/User');
 const { asyncHandler, companyIdOf, requireAuth, requireRole } = require('../middleware/auth');
 const { publicUser, validatePerson, validatePersonUpdate } = require('../utils/validators');
+const { defaultEmployeeRole } = require('../utils/companyRoles');
+const {
+  assertLeaveApprovalChain,
+  hasConfiguredChain,
+  publicApproverCandidates,
+  publicLeaveApproverPeople,
+  resolveLeaveApprovers,
+} = require('../utils/leaveApprovers');
 
 const router = express.Router();
 
@@ -43,6 +52,27 @@ async function resolveDepartment(companyId, departmentIdRaw, res) {
   return { department };
 }
 
+async function enrichEmployee(employee, companyId) {
+  const resolved = await resolveLeaveApprovers(employee, companyId);
+  const base = publicUser(employee);
+  return {
+    ...base,
+    leaveApprovalChain: resolved.ids,
+    leaveApproverPeople: publicLeaveApproverPeople(resolved),
+    leaveApproverConfigured: resolved.configured,
+  };
+}
+
+function chainBodyOf(req) {
+  if (Array.isArray(req.body.leaveApprovalChain)) return req.body.leaveApprovalChain;
+  // Accept older leaveApprovers object during transition
+  if (req.body.leaveApprovers && typeof req.body.leaveApprovers === 'object') {
+    const legacy = req.body.leaveApprovers;
+    return ['hod', 'hr', 'finance'].map((stage) => legacy[stage]).filter(Boolean);
+  }
+  return null;
+}
+
 router.get('/', asyncHandler(async (req, res) => {
   const companyId = requireCompany(req, res);
   if (!companyId) return undefined;
@@ -50,10 +80,19 @@ router.get('/', asyncHandler(async (req, res) => {
   // Include promoted staff so Team edit stays available after role changes
   const employees = await User.find({ company: companyId, role: { $in: TEAM_ROLES } })
     .populate('department', 'name')
+    .populate('customRole', 'name kind active')
     .sort({ name: 1 });
+
+  const catalog = await resolveLeaveApprovers({}, companyId);
+  const enriched = [];
+  for (const employee of employees) {
+    enriched.push(await enrichEmployee(employee, companyId));
+  }
+
   res.json({
     success: true,
-    employees: employees.map((employee) => publicUser(employee)),
+    employees: enriched,
+    leaveApproverCandidates: publicApproverCandidates(catalog),
   });
 }));
 
@@ -82,21 +121,38 @@ router.post('/', asyncHandler(async (req, res) => {
     return res.status(409).json({ success: false, message: 'That email is already in use' });
   }
 
+  const incoming = chainBodyOf(req);
+  if (incoming == null) {
+    return res.status(400).json({ success: false, message: 'Add at least one leave approver' });
+  }
+  const approvers = await assertLeaveApprovalChain(companyId, incoming);
+  if (approvers.error) {
+    return res.status(400).json({ success: false, message: approvers.error });
+  }
+
   const passwordHash = await bcrypt.hash(person.value.password, 10);
+  const employeeRole = await defaultEmployeeRole(companyId);
   const employee = await User.create({
     name: person.value.name,
     email: person.value.email,
     passwordHash,
     role: 'employee',
+    customRole: employeeRole ? employeeRole._id : null,
     company: companyId,
     department: department ? department._id : null,
     jobTitle: person.value.jobTitle,
     gender: person.value.gender,
     hireDate: person.value.hireDate,
+    leaveApprovalChain: approvers.value,
+    leaveApprovers: { hod: null, hr: null, finance: null },
   });
   if (department) employee.department = department;
+  if (employeeRole) employee.customRole = employeeRole;
 
-  return res.status(201).json({ success: true, employee: publicUser(employee) });
+  return res.status(201).json({
+    success: true,
+    employee: await enrichEmployee(employee, companyId),
+  });
 }));
 
 /** PATCH /api/employees/:id — edit staff profile; password optional. */
@@ -149,6 +205,21 @@ router.patch('/:id', asyncHandler(async (req, res) => {
     }
   }
 
+  const incoming = chainBodyOf(req);
+  if (incoming == null && !hasConfiguredChain(employee)) {
+    return res.status(400).json({ success: false, message: 'Add at least one leave approver' });
+  }
+  if (incoming != null) {
+    const approvers = await assertLeaveApprovalChain(companyId, incoming, {
+      excludeUserId: employee._id,
+    });
+    if (approvers.error) {
+      return res.status(400).json({ success: false, message: approvers.error });
+    }
+    employee.leaveApprovalChain = approvers.value;
+    employee.leaveApprovers = { hod: null, hr: null, finance: null };
+  }
+
   employee.name = person.value.name;
   employee.email = person.value.email;
   employee.jobTitle = person.value.jobTitle;
@@ -172,8 +243,13 @@ router.patch('/:id', asyncHandler(async (req, res) => {
     }
   }
 
-  const refreshed = await User.findById(employee._id).populate('department', 'name');
-  return res.json({ success: true, employee: publicUser(refreshed) });
+  const refreshed = await User.findById(employee._id)
+    .populate('department', 'name')
+    .populate('customRole', 'name kind active');
+  return res.json({
+    success: true,
+    employee: await enrichEmployee(refreshed, companyId),
+  });
 }));
 
 module.exports = router;

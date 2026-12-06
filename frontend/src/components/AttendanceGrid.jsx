@@ -7,23 +7,14 @@ function holidayName(holidays, date) {
   return holidays.find((holiday) => holiday.date === date)?.name || ''
 }
 
-function cellLabel(cell) {
-  const code = cell?.code || ''
-  const hours = cell?.hours
-  if (hours != null) return String(hours)
-  return code || ''
-}
-
 function CellMark({ cell, title, selected, readOnly, onClick }) {
   const code = cell?.code || ''
   const hours = cell?.hours
   const underHours = hours != null && Number(hours) < 5
   const look = code ? codeLook(code) : null
-  const label = cellLabel(cell)
   const className = cn(
-    'inline-flex items-center justify-center font-semibold leading-none',
+    'inline-flex w-full items-center justify-center text-[11px] font-semibold leading-none',
     CELL,
-    hours != null ? 'text-[10px]' : 'text-[11px]',
     underHours
       ? 'bg-danger text-white'
       : code
@@ -39,7 +30,7 @@ function CellMark({ cell, title, selected, readOnly, onClick }) {
   if (readOnly) {
     return (
       <span className={className} title={fullTitle}>
-        {label}
+        {code}
       </span>
     )
   }
@@ -53,7 +44,7 @@ function CellMark({ cell, title, selected, readOnly, onClick }) {
       aria-pressed={selected}
       onClick={onClick}
     >
-      {label}
+      {code}
     </button>
   )
 }

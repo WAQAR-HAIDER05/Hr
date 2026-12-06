@@ -1,9 +1,9 @@
 /**
- * Attendance punch log: date, weekday, clock-in/out times.
- * Used on employee home and company Attendance portal.
+ * Attendance punch log.
+ * Under 5h after clock-out: solid red row, white text, clear code chips.
  */
-import { Badge, Table } from '../design-system'
-import { parseISODate, WEEKDAYS } from '../lib/attendance'
+import { cn, Table } from '../design-system'
+import { codeLook, parseISODate, WEEKDAYS } from '../lib/attendance'
 import { formatDate } from '../design-system/utils/date'
 
 function formatDateTime(value) {
@@ -20,6 +20,45 @@ function formatTime(value) {
 function weekdayOf(isoDate) {
   if (!isoDate) return null
   return parseISODate(isoDate).getDay()
+}
+
+function underFiveHours(row) {
+  return Boolean(row.clockOut) && row.hours != null && Number(row.hours) < 5
+}
+
+function CodeMark({ code, danger = false, title }) {
+  if (!code) {
+    return <span className={cn('text-sm font-medium', danger ? 'text-white' : 'text-muted')}>—</span>
+  }
+  const look = codeLook(code)
+  return (
+    <span
+      title={title}
+      className={cn(
+        'inline-flex h-6 min-w-6 items-center justify-center border px-1.5 text-[11px] font-semibold',
+        danger
+          ? 'border-white bg-white text-danger'
+          : cn('border-border', look.className),
+      )}
+    >
+      {code}
+    </span>
+  )
+}
+
+function CellText({ danger, muted = false, className, children, title }) {
+  return (
+    <span
+      title={title}
+      className={cn(
+        muted ? 'text-xs' : 'text-sm',
+        danger ? (muted ? 'text-white/90' : 'text-white') : (muted ? 'text-muted' : 'text-foreground'),
+        className,
+      )}
+    >
+      {children}
+    </span>
+  )
 }
 
 export function PunchRecordsTable({
@@ -39,26 +78,36 @@ export function PunchRecordsTable({
         header: 'Employee',
         sortable: true,
         sortValue: (row) => row.employee?.name || '',
-        render: (_, row) => (
-          <div className="min-w-0">
-            <p className="truncate text-sm font-medium text-foreground">{row.employee?.name || '—'}</p>
-            <p className="truncate text-xs text-muted">
-              {[row.employee?.department?.name, row.employee?.jobTitle || row.employee?.email].filter(Boolean).join(' · ') || '—'}
-            </p>
-          </div>
-        ),
+        render: (_, row) => {
+          const danger = underFiveHours(row)
+          return (
+            <div className="min-w-0">
+              <p className={cn('truncate text-sm font-medium', danger ? 'text-white' : 'text-foreground')}>
+                {row.employee?.name || '—'}
+              </p>
+              <p className={cn('truncate text-xs', danger ? 'text-white/90' : 'text-muted')}>
+                {[row.employee?.department?.name, row.employee?.jobTitle || row.employee?.email].filter(Boolean).join(' · ') || '—'}
+              </p>
+            </div>
+          )
+        },
       }]
       : []),
     {
       key: 'date',
       header: 'Date',
       sortable: true,
-      render: (value) => {
+      render: (value, row) => {
         const day = weekdayOf(value)
+        const danger = underFiveHours(row)
         return (
           <div className="min-w-0">
-            <p className="whitespace-nowrap text-sm text-foreground">{value ? formatDate(parseISODate(value)) : '—'}</p>
-            <p className="text-xs text-muted">{day == null ? '' : WEEKDAYS[day].label}</p>
+            <p className={cn('whitespace-nowrap text-sm', danger ? 'text-white' : 'text-foreground')}>
+              {value ? formatDate(parseISODate(value)) : '—'}
+            </p>
+            <p className={cn('text-xs', danger ? 'text-white/90' : 'text-muted')}>
+              {day == null ? '' : WEEKDAYS[day].label}
+            </p>
           </div>
         )
       },
@@ -70,48 +119,77 @@ export function PunchRecordsTable({
       sortValue: (row) => weekdayOf(row.date) ?? -1,
       render: (_, row) => {
         const day = weekdayOf(row.date)
-        return day == null ? '—' : WEEKDAYS[day].short
+        return (
+          <CellText danger={underFiveHours(row)}>
+            {day == null ? '—' : WEEKDAYS[day].short}
+          </CellText>
+        )
       },
     },
     {
       key: 'code',
       header: 'Sheet',
       sortable: true,
-      render: (value) => (value ? <Badge tone="neutral">{value}</Badge> : '—'),
+      render: (value, row) => (
+        <CodeMark
+          code={value}
+          danger={underFiveHours(row)}
+          title={row.hours != null ? `${value || '—'} · ${row.hours}h` : value || undefined}
+        />
+      ),
     },
     {
       key: 'clockIn',
       header: 'Clock in',
       sortable: true,
-      render: (value) => (
-        <span className="whitespace-nowrap text-sm text-foreground" title={formatDateTime(value)}>
+      render: (value, row) => (
+        <CellText danger={underFiveHours(row)} className="whitespace-nowrap" title={formatDateTime(value)}>
           {formatTime(value)}
-        </span>
+        </CellText>
       ),
     },
     {
       key: 'clockOut',
       header: 'Clock out',
       sortable: true,
-      render: (value) => (
-        value
-          ? (
-            <span className="whitespace-nowrap text-sm text-foreground" title={formatDateTime(value)}>
-              {formatTime(value)}
+      render: (value, row) => {
+        const danger = underFiveHours(row)
+        if (!value) {
+          return (
+            <span className={cn('text-sm font-medium', danger ? 'text-white' : 'text-warning-dark')}>
+              Open
             </span>
           )
-          : <Badge tone="warning">Open</Badge>
-      ),
+        }
+        return (
+          <CellText danger={danger} className="whitespace-nowrap" title={formatDateTime(value)}>
+            {formatTime(value)}
+          </CellText>
+        )
+      },
     },
     {
       key: 'hours',
       header: 'Hours',
       sortable: true,
-      render: (value) => (
-        <span className="text-sm text-foreground">
-          {value != null ? `${value}h` : '—'}
-        </span>
-      ),
+      render: (value, row) => {
+        const code = row.code || (value != null ? 'P' : null)
+        const danger = underFiveHours(row)
+        return (
+          <div className="flex items-center gap-2">
+            <CodeMark
+              code={code}
+              danger={danger}
+              title={value != null ? `${value}h${danger ? ' (under 5h)' : ''}` : undefined}
+            />
+            {value != null ? (
+              <CellText danger={danger} className="whitespace-nowrap font-medium">
+                {value}h
+              </CellText>
+            ) : null}
+          </div>
+        )
+      },
     },
   ]
 
@@ -122,6 +200,9 @@ export function PunchRecordsTable({
       rowKey="id"
       rows={punches}
       columns={columns}
+      rowClassName={(row) => (
+        underFiveHours(row) ? 'bg-danger text-white' : undefined
+      )}
       empty={<p className="px-6 py-8 text-sm text-muted">{emptyText}</p>}
     />
   )

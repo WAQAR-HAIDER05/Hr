@@ -14,7 +14,10 @@ async function requireAuth(req, res, next) {
 
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(payload.sub).populate('company', 'name').populate('department', 'name');
+    const user = await User.findById(payload.sub)
+      .populate('company', 'name')
+      .populate('department', 'name')
+      .populate('customRole', 'name kind active');
     if (!user) {
       return res.status(401).json({ success: false, message: 'Sign in required' });
     }
