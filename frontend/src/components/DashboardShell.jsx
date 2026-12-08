@@ -1,22 +1,24 @@
 /**
  * Shared dashboard chrome (sidebar + top bar) for every signed-in role.
- * Attendance dashboard is company-admin only.
+ * Extra Dashboard / Reports links appear when company admin grants them.
  */
-import { Building2, CalendarCheck, CalendarDays, ClipboardCheck, Clock3, History, LayoutDashboard, Shield, Tags, Users } from 'lucide-react'
+import { useMemo } from 'react'
+import { Building2, CalendarCheck, CalendarDays, ClipboardCheck, Clock3, FileBarChart, History, LayoutDashboard, Shield, Tags, Users } from 'lucide-react'
 import { AppShell, Button, Sidebar } from '../design-system'
 import { useAuth } from '../lib/auth'
+import { canAccessDashboard, canAccessReports, dashboardPathFor, reportsPathFor } from '../lib/moduleAccess'
 import { navigate } from '../lib/nav'
 
 const ROLE_LABELS = {
   super_admin: 'Super admin',
-  company: 'Company',
+  company: 'Management',
   employee: 'Employee',
-  hod: 'HOD',
+  hod: 'Department manager',
   hr: 'HR manager',
   finance: 'Finance manager',
 }
 
-/** Sidebar links per role. */
+/** Base sidebar links per role (module grants added below). */
 const NAV = {
   super_admin: [{ id: '/admin', label: 'Companies', icon: Building2, group: 'Super admin' }],
   company: [
@@ -41,6 +43,7 @@ const NAV = {
         { id: '/company/attendance', label: 'Attendance', icon: CalendarDays },
         { id: '/company/policy', label: 'OT & leave policy', icon: Clock3 },
         { id: '/company/leave-history', label: 'Leave history', icon: History },
+        { id: '/company/reports/attendance-leave', label: 'Attendance & leave reports', icon: FileBarChart },
       ],
     },
   ],
@@ -53,10 +56,14 @@ const NAV = {
   hod: [
     { id: '/hod', label: 'Approvals', icon: ClipboardCheck, group: 'HOD' },
     { id: '/hod/history', label: 'History', icon: History, group: 'HOD' },
+    { id: '/hod/dashboard', label: 'Dashboard', icon: LayoutDashboard, group: 'HOD' },
+    { id: '/hod/reports', label: 'Department reports', icon: FileBarChart, group: 'HOD' },
   ],
   hr: [
     { id: '/hr', label: 'Leave approvals', icon: ClipboardCheck, group: 'HR' },
     { id: '/hr/history', label: 'History', icon: History, group: 'HR' },
+    { id: '/hr/dashboard', label: 'Dashboard', icon: LayoutDashboard, group: 'HR' },
+    { id: '/hr/reports', label: 'Attendance & leave reports', icon: FileBarChart, group: 'HR' },
   ],
   finance: [
     { id: '/finance', label: 'Leave approvals', icon: ClipboardCheck, group: 'Finance' },
@@ -64,9 +71,35 @@ const NAV = {
   ],
 }
 
+function navForUser(user) {
+  const base = [...(NAV[user.role] || [])]
+  const group = ROLE_LABELS[user.role] || 'App'
+  const ids = new Set()
+
+  function collectIds(items) {
+    for (const item of items) {
+      ids.add(item.id)
+      if (item.children) collectIds(item.children)
+    }
+  }
+  collectIds(base)
+
+  const extras = []
+  const dashPath = dashboardPathFor(user)
+  if (canAccessDashboard(user) && dashPath && !ids.has(dashPath)) {
+    extras.push({ id: dashPath, label: 'Dashboard', icon: LayoutDashboard, group })
+  }
+  const reportsPath = reportsPathFor(user)
+  if (canAccessReports(user) && reportsPath && !ids.has(reportsPath)) {
+    extras.push({ id: reportsPath, label: 'Attendance & leave reports', icon: FileBarChart, group })
+  }
+
+  return [...base, ...extras]
+}
+
 export function DashboardShell({ title, children }) {
   const { user, logout } = useAuth()
-  const items = NAV[user.role] ?? []
+  const items = useMemo(() => navForUser(user), [user])
 
   return (
     <AppShell

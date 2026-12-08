@@ -7,6 +7,7 @@ const PublicHoliday = require('../models/PublicHoliday');
 const TimePunch = require('../models/TimePunch');
 const User = require('../models/User');
 const { asyncHandler, companyIdOf, requireAuth, requireRole } = require('../middleware/auth');
+const { requireDashboardAccess } = require('../utils/moduleAccess');
 const { cleanText, isISODate, todayISO } = require('../utils/validators');
 const {
   allowedCodes,
@@ -26,6 +27,7 @@ const {
   normalizeWeekendDays,
 } = require('../utils/attendanceCodes');
 const { entitlementsFor, policyOf } = require('../utils/leavePolicy');
+const { usedAndPendingDays } = require('../utils/leaveUsage');
 const { OVL_HOURS_PER_DAY, otHourBalance } = require('../utils/otBalance');
 const { punchesForMonth } = require('../utils/punches');
 const mongoose = require('mongoose');
@@ -158,6 +160,24 @@ router.get('/me', requireAuth, requireRole('employee'), asyncHandler(async (req,
 
   const sheet = await sheetFor(companyId, month, [req.user]);
   const row = sheet.rows[0];
+  const balances = { ...(row?.balances || {}) };
+
+  // Dashboard strip: remaining after used + waiting approval
+  const [annualUsage, ptUsage] = await Promise.all([
+    usedAndPendingDays(req.user._id, 'V'),
+    usedAndPendingDays(req.user._id, 'PT'),
+  ]);
+  const annualEntitlement = Number(balances.annualEntitlement) || 0;
+  const compensatoryAvailable = Number(balances.compensatoryAvailable) || 0;
+  balances.annualWaiting = annualUsage.pending;
+  balances.annualPendingRemaining = annualEntitlement - annualUsage.committed;
+  balances.phWaiting = ptUsage.pending;
+  balances.phCreditRemaining = Math.round((compensatoryAvailable - ptUsage.pending) * 100) / 100;
+  // Alias for OFF card (display symbol OFF, data from OW)
+  balances.offDays = Number(balances.owDays) || 0;
+
+  if (row) row.balances = balances;
+
   return res.json({
     success: true,
     month: sheet.month,
@@ -299,7 +319,7 @@ function publicPerson(employee, extra = {}) {
  * Query: period=month|week|year
  *        &month=YYYY-MM&week=YYYY-MM-DD&year=YYYY
  */
-router.get('/dashboard', requireAuth, requireRole('company'), asyncHandler(async (req, res) => {
+router.get('/dashboard', requireAuth, requireDashboardAccess, asyncHandler(async (req, res) => {
   const companyId = requireCompany(req, res);
   if (!companyId) return undefined;
 

@@ -5,13 +5,13 @@
  */
 const express = require('express');
 const mongoose = require('mongoose');
-const Department = require('../models/Department');
 const OvertimeRequest = require('../models/OvertimeRequest');
 const User = require('../models/User');
 const { asyncHandler, companyIdOf, requireAuth, requireRole } = require('../middleware/auth');
 const { cleanText, isISODate } = require('../utils/validators');
 const { otHourBalance } = require('../utils/otBalance');
 const { chainIdsFromUser, employeeIdsWithApprover } = require('../utils/leaveApprovers');
+const { hodScope } = require('../utils/hodScope');
 
 const router = express.Router();
 
@@ -70,36 +70,6 @@ function publicOt(request, employeeDoc = null) {
     createdAt: request.createdAt,
     updatedAt: request.updatedAt,
   };
-}
-
-/**
- * Departments this HOD heads + staff ids (same routing idea as leave).
- * If role=hod but Department.head was never set, heal from the HOD's own department.
- */
-async function hodScope(companyId, hodUserId) {
-  let departments = await Department.find({ company: companyId, head: hodUserId }).select('_id');
-
-  // Heal missing head link so OT (and leave) queues are not empty for a valid HOD
-  if (departments.length === 0) {
-    const hod = await User.findById(hodUserId).select('department');
-    const ownDeptId = hod?.department?._id || hod?.department || null;
-    if (ownDeptId) {
-      const dept = await Department.findOne({ _id: ownDeptId, company: companyId });
-      if (dept) {
-        dept.head = hodUserId;
-        await dept.save();
-        departments = [dept];
-      }
-    }
-  }
-
-  const departmentIds = departments.map((department) => department._id || department);
-  const staffIds = await User.find({
-    company: companyId,
-    department: { $in: departmentIds },
-    role: { $in: ['employee', 'hod', 'hr', 'finance'] },
-  }).distinct('_id');
-  return { departmentIds, staffIds };
 }
 
 /** GET /api/overtime/balance — employee's OT hour bank. */

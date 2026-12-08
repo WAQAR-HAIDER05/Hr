@@ -1,8 +1,8 @@
-import { useId, useRef, useState } from 'react'
-import { Check, ChevronDown } from 'lucide-react'
+import { useId, useMemo, useRef, useState } from 'react'
+import { Check, ChevronDown, X } from 'lucide-react'
 import { useClickOutside } from '../../hooks/useClickOutside'
 import { cn } from '../../utils/cn'
-import { controlClass, controlErrorClass, labelClass, menuClass } from '../../utils/styles'
+import { controlClass, controlErrorClass, labelClass, menuClass, scrollableMenuClass } from '../../utils/styles'
 import { FieldMessage } from './Field'
 
 export function Select({
@@ -79,6 +79,7 @@ export function MultiSelect({
   onChange,
   placeholder = 'Select options',
   disabled,
+  showSelectedCards = true,
 }) {
   const [internal, setInternal] = useState(defaultValue)
   const selected = value ?? internal
@@ -89,15 +90,37 @@ export function MultiSelect({
 
   useClickOutside(ref, () => setOpen(false), open)
 
-  const toggle = (optionValue) => {
-    const next = selected.includes(optionValue)
-      ? selected.filter((item) => item !== optionValue)
-      : [...selected, optionValue]
+  const setSelected = (next) => {
     if (value === undefined) setInternal(next)
     onChange?.(next)
   }
 
-  const labels = options.filter((option) => selected.includes(option.value)).map((option) => option.label)
+  const toggle = (optionValue) => {
+    const next = selected.includes(optionValue)
+      ? selected.filter((item) => item !== optionValue)
+      : [...selected, optionValue]
+    setSelected(next)
+  }
+
+  const remove = (optionValue) => {
+    setSelected(selected.filter((item) => item !== optionValue))
+  }
+
+  const selectedOptions = useMemo(() => {
+    const byValue = new Map(options.map((option) => [option.value, option]))
+    return selected
+      .map((item) => byValue.get(item) || { value: item, label: String(item) })
+      .filter(Boolean)
+  }, [options, selected])
+
+  const allSelected = options.length > 0 && selectedOptions.length >= options.length
+  const cardsToShow = allSelected ? [] : selectedOptions
+
+  const triggerLabel = selectedOptions.length === 0 || allSelected
+    ? placeholder
+    : selectedOptions.length === 1
+      ? selectedOptions[0].label
+      : `${selectedOptions.length} selected`
 
   return (
     <div className="flex w-full flex-col gap-1.5" ref={ref}>
@@ -118,13 +141,17 @@ export function MultiSelect({
           disabled={disabled}
           onClick={() => setOpen((current) => !current)}
         >
-          <span className={cn('truncate', labels.length === 0 && 'text-disabled')}>
-            {labels.length > 0 ? labels.join(', ') : placeholder}
+          <span className={cn('truncate', selectedOptions.length === 0 && 'text-disabled')}>
+            {triggerLabel}
           </span>
           <ChevronDown className="size-4 shrink-0 text-muted" aria-hidden="true" />
         </button>
         {open ? (
-          <div className={cn(menuClass, 'absolute top-full right-0 left-0 mt-2 max-h-60 overflow-auto')} role="listbox" aria-multiselectable="true">
+          <div
+            className={cn(menuClass, scrollableMenuClass, 'absolute top-full right-0 left-0 z-[var(--ds-z-dropdown)] mt-2')}
+            role="listbox"
+            aria-multiselectable="true"
+          >
             {options.map((option) => {
               const active = selected.includes(option.value)
               return (
@@ -138,19 +165,45 @@ export function MultiSelect({
                 >
                   <span
                     className={cn(
-                      'flex size-4 items-center justify-center rounded border',
+                      'flex size-4 shrink-0 items-center justify-center rounded border',
                       active ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background',
                     )}
                   >
                     {active ? <Check className="size-3" aria-hidden="true" /> : null}
                   </span>
-                  {option.label}
+                  <span className="min-w-0 truncate">{option.label}</span>
                 </button>
               )
             })}
           </div>
         ) : null}
       </div>
+
+      {showSelectedCards && cardsToShow.length > 0 ? (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {cardsToShow.map((option) => (
+            <div
+              key={option.value}
+              className="flex items-start justify-between gap-2 rounded-xl border border-border bg-surface px-3 py-2.5"
+            >
+              <div className="min-w-0">
+                {label ? <p className="text-[11px] uppercase tracking-wide text-muted">{label}</p> : null}
+                <p className="mt-0.5 truncate text-sm font-semibold text-foreground">{option.label}</p>
+              </div>
+              <button
+                type="button"
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted hover:bg-background hover:text-foreground"
+                aria-label={`Remove ${option.label}`}
+                disabled={disabled}
+                onClick={() => remove(option.value)}
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
       <FieldMessage id={messageId} error={error} hint={hint} success={success} />
     </div>
   )

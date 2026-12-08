@@ -1,12 +1,13 @@
 /**
  * Company User management page (`/company/users`).
- * Assigns company-created roles from GET /api/users (not a hard-coded list).
+ * Assigns company-created roles and optional Dashboard / Reports module grants.
  * One department-head per department; one HR and one finance approver per company.
  */
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, DatePicker, EmailInput, Input, PageHeader, PasswordInput, Select, Table } from '../../design-system'
 import { api } from '../../lib/api'
 import { toISODate, parseISODate } from '../../lib/attendance'
+import { dashboardGrantedByRole, reportsGrantedByRole } from '../../lib/moduleAccess'
 import { DashboardShell } from '../../components/DashboardShell'
 
 const KIND_TONE = {
@@ -49,9 +50,12 @@ export default function UsersPage() {
     setOccupied(data.occupied || { hr: null, finance: null, hodByDepartment: {} })
     const next = {}
     for (const user of data.users) {
+      const kind = user.customRole?.kind || user.role
       next[user.id] = {
         roleId: user.customRole?.id || '',
         departmentId: user.department?.id || '',
+        canAccessReports: reportsGrantedByRole(kind) || Boolean(user.canAccessReports),
+        canAccessDashboard: dashboardGrantedByRole(kind) || Boolean(user.canAccessDashboard),
       }
     }
     setDrafts(next)
@@ -125,11 +129,20 @@ export default function UsersPage() {
     }))
   }
 
+  function draftKind(userId, fallbackRole) {
+    return draftRole(userId)?.kind || fallbackRole
+  }
+
   function isDirty(user) {
     const draft = drafts[user.id]
     if (!draft) return false
+    const kind = draftKind(user.id, user.role)
+    const effectiveReports = reportsGrantedByRole(kind) || Boolean(user.canAccessReports)
+    const effectiveDashboard = dashboardGrantedByRole(kind) || Boolean(user.canAccessDashboard)
     return draft.roleId !== (user.customRole?.id || '')
       || (draft.departmentId || '') !== (user.department?.id || '')
+      || Boolean(draft.canAccessReports) !== effectiveReports
+      || Boolean(draft.canAccessDashboard) !== effectiveDashboard
   }
 
   function startEdit(user) {
@@ -195,11 +208,13 @@ export default function UsersPage() {
         body: {
           roleId: draft.roleId,
           departmentId: draft.departmentId || null,
+          canAccessReports: Boolean(draft.canAccessReports),
+          canAccessDashboard: Boolean(draft.canAccessDashboard),
         },
       })
       await loadUsers()
       const roleName = rolesById[draft.roleId]?.name || 'role'
-      setNotice(`${user.name} updated to ${roleName}.`)
+      setNotice(`${user.name} updated (role + module access).`)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -211,7 +226,7 @@ export default function UsersPage() {
     <DashboardShell title="Assign roles">
       <PageHeader
         title="Assign roles"
-        description="Assign the roles you created under Roles. Module access comes from the role."
+        description="Assign roles and optionally grant Dashboard or Reports access for users who do not get them by role."
       />
       {error ? <Alert className="mt-6" tone="danger">{error}</Alert> : null}
       {notice ? <Alert className="mt-6" tone="success">{notice}</Alert> : null}
@@ -305,7 +320,7 @@ export default function UsersPage() {
         <CardHeader>
           <CardTitle>Company users</CardTitle>
           <CardDescription>
-            Roles come from the Roles page. Saving a new department head demotes the previous one for that department.
+            Roles come from the Roles page. Use the Modules dropdown to grant Reports and/or Dashboard to staff who do not get them by role (Management / HR / HOD already include both).
           </CardDescription>
         </CardHeader>
         <CardContent className="px-0 pb-0">
@@ -345,7 +360,23 @@ export default function UsersPage() {
                     <Select
                       aria-label={`Role for ${row.name}`}
                       value={drafts[row.id]?.roleId || row.customRole?.id || ''}
-                      onChange={(value) => updateDraft(row.id, 'roleId', value)}
+                      onChange={(value) => {
+                        const kind = rolesById[value]?.kind || row.role
+                        setNotice('')
+                        setDrafts((current) => ({
+                          ...current,
+                          [row.id]: {
+                            ...current[row.id],
+                            roleId: value,
+                            canAccessReports: reportsGrantedByRole(kind)
+                              ? true
+                              : Boolean(current[row.id]?.canAccessReports),
+                            canAccessDashboard: dashboardGrantedByRole(kind)
+                              ? true
+                              : Boolean(current[row.id]?.canAccessDashboard),
+                          },
+                        }))
+                      }}
                       placeholder="Choose role"
                       options={roleOptionsFor(row.id)}
                     />
@@ -379,6 +410,55 @@ export default function UsersPage() {
                   },
                 },
                 {
+                  key: 'modules',
+                  header: 'Modules',
+                  sortable: false,
+                  render: (_, row) => {
+                    const kind = draftKind(row.id, row.role)
+                    const reportsLocked = reportsGrantedByRole(kind)
+                    const dashboardLocked = dashboardGrantedByRole(kind)
+                    const roleIncludesBoth = reportsLocked && dashboardLocked
+                    const draft = drafts[row.id] || {}
+                    const moduleValue = roleIncludesBoth
+                      ? 'role'
+                      : draft.canAccessReports && draft.canAccessDashboard
+                        ? 'both'
+                        : draft.canAccessReports
+                          ? 'reports'
+                          : draft.canAccessDashboard
+                            ? 'dashboard'
+                            : 'none'
+                    return (
+                      <div className="min-w-[12rem]">
+                        <Select
+                          aria-label={`Module access for ${row.name}`}
+                          value={moduleValue}
+                          disabled={roleIncludesBoth}
+                          onChange={(value) => {
+                            setNotice('')
+                            setDrafts((current) => ({
+                              ...current,
+                              [row.id]: {
+                                ...current[row.id],
+                                canAccessReports: value === 'reports' || value === 'both',
+                                canAccessDashboard: value === 'dashboard' || value === 'both',
+                              },
+                            }))
+                          }}
+                          options={roleIncludesBoth
+                            ? [{ value: 'role', label: 'Reports & Dashboard · by role' }]
+                            : [
+                              { value: 'none', label: 'None' },
+                              { value: 'reports', label: 'Reports' },
+                              { value: 'dashboard', label: 'Dashboard' },
+                              { value: 'both', label: 'Reports & Dashboard' },
+                            ]}
+                        />
+                      </div>
+                    )
+                  },
+                },
+                {
                   key: 'actions',
                   header: '',
                   sortable: false,
@@ -398,7 +478,7 @@ export default function UsersPage() {
                         loading={savingId === row.id}
                         onClick={() => saveUser(row)}
                       >
-                        Save role
+                        Save
                       </Button>
                     </div>
                   ),

@@ -15,6 +15,11 @@ const {
   ensureCompanyRoles,
   publicRole,
 } = require('../utils/companyRoles');
+const {
+  reportsGrantedByRole,
+  dashboardGrantedByRole,
+  truthyFlag,
+} = require('../utils/moduleAccess');
 
 const router = express.Router();
 
@@ -189,6 +194,15 @@ router.patch('/:id', asyncHandler(async (req, res) => {
   user.role = kind;
   user.customRole = customRole._id;
   user.department = department ? department._id : null;
+
+  // Module grants (admin-only extras). Role defaults stay effective even if flags are false.
+  if (Object.prototype.hasOwnProperty.call(req.body, 'canAccessReports')) {
+    user.canAccessReports = reportsGrantedByRole(kind) ? false : truthyFlag(req.body.canAccessReports);
+  }
+  if (Object.prototype.hasOwnProperty.call(req.body, 'canAccessDashboard')) {
+    user.canAccessDashboard = dashboardGrantedByRole(kind) ? false : truthyFlag(req.body.canAccessDashboard);
+  }
+
   await user.save();
 
   await clearHeadWhereUser(companyId, user._id);

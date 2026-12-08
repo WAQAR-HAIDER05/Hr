@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useClickOutside } from '../../hooks/useClickOutside'
 import { cn } from '../../utils/cn'
-import { menuClass } from '../../utils/styles'
+import { menuClass, scrollableMenuClass } from '../../utils/styles'
 
 export function DropdownMenu({ trigger, items = [], align = 'right', className }) {
   const [open, setOpen] = useState(false)
@@ -33,7 +33,12 @@ export function DropdownMenu({ trigger, items = [], align = 'right', className }
         <div
           id={menuId}
           role="menu"
-          className={cn(menuClass, 'absolute top-full mt-2 w-52', align === 'left' ? 'left-0' : 'right-0')}
+          className={cn(
+            menuClass,
+            scrollableMenuClass,
+            'absolute top-full mt-2 w-52',
+            align === 'left' ? 'left-0' : 'right-0',
+          )}
         >
           {items.map((item, index) => {
             if (item.type === 'separator') {

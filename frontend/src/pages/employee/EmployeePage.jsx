@@ -115,53 +115,82 @@ export default function EmployeePage() {
         />
       </div>
       {balances ? (
-        <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          <BalanceCard
-            label="Annual leave remaining"
-            value={`${balances.annualRemaining ?? 0} / ${balances.annualEntitlement ?? 0}`}
-            hint={`${balances.annualUsed ?? balances.annualLeaveUsed ?? 0} used · ${
-              balances.annualBand === 'from5'
-                ? `5+ yrs (${balances.policySnapshot?.annualLeaveFrom5Years ?? balances.annualEntitlement}d)`
-                : `under 5 yrs (${balances.policySnapshot?.annualLeaveUnder5Years ?? balances.annualEntitlement}d)`
-            }`}
-            warn={(balances.annualRemaining ?? 0) < 0}
-          />
-          <BalanceCard
-            label="Sick leave remaining"
-            value={`${balances.sickRemaining ?? 0} / ${balances.sickEntitlement ?? 0}`}
-            hint={`${balances.sickUsed ?? 0} used`}
-            warn={(balances.sickRemaining ?? 0) < 0}
-          />
-          {(balances.maternityEntitlement ?? 0) > 0 ? (
+        <div className="mt-6 flex flex-col gap-6">
+          <div>
+            <p className="mb-3 text-sm font-medium text-foreground">My balances</p>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <BalanceCard
+                label="OW · Off work day"
+                value={balances.owDays ?? balances.offDays ?? 0}
+                hint="Accumulated OW days (worked on a weekly off)"
+              />
+              <BalanceCard
+                label="V · Annual leave"
+                value={balances.annualPendingRemaining ?? balances.annualRemaining ?? 0}
+                hint={`${balances.annualEntitlement ?? 0} entitlement · ${balances.annualUsed ?? balances.annualLeaveUsed ?? 0} used · ${balances.annualWaiting ?? 0} waiting`}
+                warn={(balances.annualPendingRemaining ?? balances.annualRemaining ?? 0) < 0}
+              />
+              <BalanceCard
+                label="PH · Public holidays"
+                value={balances.phCreditRemaining ?? balances.compensatoryAvailable ?? 0}
+                hint={`Comp credit left · ${balances.phWaiting ?? 0} PT waiting · multiplier ${balances.policySnapshot?.publicHolidayWorkMultiplier ?? 1.5}`}
+                warn={(balances.phCreditRemaining ?? balances.compensatoryAvailable ?? 0) < 0}
+              />
+              <BalanceCard
+                label="PW · Paid / holiday work"
+                value={balances.pwDays ?? 0}
+                hint="Accumulated PW days (worked on a public holiday)"
+              />
+            </div>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             <BalanceCard
-              label="Maternity remaining"
-              value={`${balances.maternityRemaining} / ${balances.maternityEntitlement}`}
-              hint={`${balances.maternityUsed} used${!balances.genderSet ? ' · gender not set' : ''}`}
-              warn={balances.maternityRemaining < 0}
+              label="Annual leave remaining"
+              value={`${balances.annualRemaining ?? 0} / ${balances.annualEntitlement ?? 0}`}
+              hint={`${balances.annualUsed ?? balances.annualLeaveUsed ?? 0} used · ${
+                balances.annualBand === 'from5'
+                  ? `5+ yrs (${balances.policySnapshot?.annualLeaveFrom5Years ?? balances.annualEntitlement}d)`
+                  : `under 5 yrs (${balances.policySnapshot?.annualLeaveUnder5Years ?? balances.annualEntitlement}d)`
+              }`}
+              warn={(balances.annualRemaining ?? 0) < 0}
             />
-          ) : null}
-          {(balances.paternityEntitlement ?? 0) > 0 ? (
             <BalanceCard
-              label="Paternity remaining"
-              value={`${balances.paternityRemaining} / ${balances.paternityEntitlement}`}
-              hint={`${balances.paternityUsed} used${!balances.genderSet ? ' · gender not set' : ''}`}
-              warn={balances.paternityRemaining < 0}
+              label="Sick leave remaining"
+              value={`${balances.sickRemaining ?? 0} / ${balances.sickEntitlement ?? 0}`}
+              hint={`${balances.sickUsed ?? 0} used`}
+              warn={(balances.sickRemaining ?? 0) < 0}
             />
-          ) : null}
-          <BalanceCard label="Unpaid leave" value={balances.unpaidUsed ?? 0} hint="U days used" />
-          <BalanceCard label="Emergency leave" value={balances.emergencyUsed} hint="E days used" />
-          <BalanceCard
-            label="OT hours available"
-            value={balances.otHoursAvailable ?? 0}
-            hint={`${balances.otHoursEarned ?? 0} earned · ${balances.otHoursUsed ?? 0} used · OVL ${balances.overtimeLeaveDays ?? 0}d`}
-            warn={(balances.otHoursAvailable ?? 0) < 0}
-          />
-          <BalanceCard
-            label="Public Taken / Comp"
-            value={`${balances.publicTakenUsed ?? 0} / ${balances.compensatoryAvailable ?? 0}`}
-            hint={`PT used · comp left (PH work × ${balances.policySnapshot?.publicHolidayWorkMultiplier ?? 1.5})`}
-            warn={(balances.compensatoryAvailable ?? 0) < 0}
-          />
+            {(balances.maternityEntitlement ?? 0) > 0 ? (
+              <BalanceCard
+                label="Maternity remaining"
+                value={`${balances.maternityRemaining} / ${balances.maternityEntitlement}`}
+                hint={`${balances.maternityUsed} used${!balances.genderSet ? ' · gender not set' : ''}`}
+                warn={balances.maternityRemaining < 0}
+              />
+            ) : null}
+            {(balances.paternityEntitlement ?? 0) > 0 ? (
+              <BalanceCard
+                label="Paternity remaining"
+                value={`${balances.paternityRemaining} / ${balances.paternityEntitlement}`}
+                hint={`${balances.paternityUsed} used${!balances.genderSet ? ' · gender not set' : ''}`}
+                warn={balances.paternityRemaining < 0}
+              />
+            ) : null}
+            <BalanceCard label="Unpaid leave" value={balances.unpaidUsed ?? 0} hint="U days used" />
+            <BalanceCard label="Emergency leave" value={balances.emergencyUsed} hint="E days used" />
+            <BalanceCard
+              label="OT hours available"
+              value={balances.otHoursAvailable ?? 0}
+              hint={`${balances.otHoursEarned ?? 0} earned · ${balances.otHoursUsed ?? 0} used · OVL ${balances.overtimeLeaveDays ?? 0}d`}
+              warn={(balances.otHoursAvailable ?? 0) < 0}
+            />
+            <BalanceCard
+              label="Public Taken / Comp"
+              value={`${balances.publicTakenUsed ?? 0} / ${balances.compensatoryAvailable ?? 0}`}
+              hint={`PT used · comp left (PH work × ${balances.policySnapshot?.publicHolidayWorkMultiplier ?? 1.5})`}
+              warn={(balances.compensatoryAvailable ?? 0) < 0}
+            />
+          </div>
         </div>
       ) : null}
       <Card className="mt-6">

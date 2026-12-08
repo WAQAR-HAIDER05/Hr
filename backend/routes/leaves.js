@@ -25,6 +25,7 @@ const {
   leaveUpload,
   saveLeaveFiles,
 } = require('../utils/leaveUploads');
+const { OPEN_LEAVE_STATUSES, usedAndPendingDays } = require('../utils/leaveUsage');
 
 const router = express.Router();
 
@@ -48,7 +49,7 @@ const LEGACY_TYPE_LABELS = {
 // Codes counted into the leave-balance box on every approval level
 const BALANCE_CODES = ['OW', 'OT', 'PW', 'PT', 'V', 'S', 'M', 'PF', 'E', 'U', 'I', 'Ab', 'OVL'];
 
-const OPEN_STATUSES = ['pending', 'pending_hod', 'pending_hr', 'pending_finance'];
+const OPEN_STATUSES = OPEN_LEAVE_STATUSES;
 const LEGACY_STATUS_BY_ROLE = {
   hod: 'pending_hod',
   hr: 'pending_hr',
@@ -105,34 +106,6 @@ async function workingDaysInRange(companyId, startDate, endDate) {
   return eachDateInclusive(startDate, endDate).filter(
     (date) => dayKind(date, weekendDays, holidayDates) === 'work',
   );
-}
-
-async function usedAndPendingDays(employeeId, type, excludeRequestId = null) {
-  // Use find() (not aggregate) so Mongoose casts employee id reliably
-  const employeeObjectId = mongoose.isValidObjectId(employeeId)
-    ? new mongoose.Types.ObjectId(String(employeeId))
-    : employeeId;
-
-  const used = await Attendance.countDocuments({
-    employee: employeeObjectId,
-    code: type,
-  });
-
-  const pendingMatch = {
-    employee: employeeObjectId,
-    type,
-    status: { $in: OPEN_STATUSES },
-  };
-  if (excludeRequestId) pendingMatch._id = { $ne: excludeRequestId };
-
-  const pendingRows = await LeaveRequest.find(pendingMatch).select('dayCount days');
-  const pending = pendingRows.reduce((sum, row) => {
-    const count = Number(row.dayCount);
-    if (Number.isFinite(count) && count > 0) return sum + count;
-    return sum + (Array.isArray(row.days) ? row.days.length : 0);
-  }, 0);
-
-  return { used, pending, committed: used + pending };
 }
 
 function remainingForType(entitlements, type, committed) {

@@ -10,6 +10,8 @@ const DEFAULT_POLICY = {
   overtimeMultiplier: 1.25,
   overtimeRequiresHodApproval: true,
   publicHolidayWorkMultiplier: 1.5,
+  // Reference day length for attendance reports (OT vs short hours)
+  standardWorkingHours: 9,
 };
 
 function defaultPolicy() {
@@ -35,6 +37,7 @@ function policyOf(company) {
       ? DEFAULT_POLICY.overtimeRequiresHodApproval
       : Boolean(stored.overtimeRequiresHodApproval),
     publicHolidayWorkMultiplier: asNumber(stored.publicHolidayWorkMultiplier, DEFAULT_POLICY.publicHolidayWorkMultiplier),
+    standardWorkingHours: asNumber(stored.standardWorkingHours, DEFAULT_POLICY.standardWorkingHours),
   };
 }
 
@@ -113,6 +116,8 @@ function balancesFromCounts(counts, entitlements) {
   const otHoursAvailable = entitlements?.otHoursAvailable
     ?? round2(otHoursEarned - otHoursUsed);
 
+  const compensatoryAvailable = round2(ow + (pw * policy.publicHolidayWorkMultiplier) - ot - pt);
+
   return {
     annualEntitlement,
     annualUsed,
@@ -130,7 +135,10 @@ function balancesFromCounts(counts, entitlements) {
     paternityEntitlement,
     paternityUsed,
     paternityRemaining: paternityEntitlement - paternityUsed,
-    compensatoryAvailable: round2(ow + (pw * policy.publicHolidayWorkMultiplier) - ot - pt),
+    // Employee dashboard strip: OFF ← OW, PW ← PW
+    owDays: ow,
+    pwDays: pw,
+    compensatoryAvailable,
     emergencyUsed,
     unpaidUsed,
     publicTakenUsed,
@@ -180,6 +188,15 @@ function normalizePolicy(body) {
     return { error: 'Missing overtimeRequiresHodApproval' };
   }
   value.overtimeRequiresHodApproval = Boolean(source.overtimeRequiresHodApproval);
+
+  if (!Object.prototype.hasOwnProperty.call(source, 'standardWorkingHours')) {
+    return { error: 'Missing standardWorkingHours' };
+  }
+  const standardHours = Number(source.standardWorkingHours);
+  if (!Number.isFinite(standardHours) || standardHours <= 0) {
+    return { error: 'standardWorkingHours must be a number greater than 0' };
+  }
+  value.standardWorkingHours = round2(standardHours);
 
   return { value };
 }

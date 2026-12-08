@@ -29,13 +29,23 @@ function validateHireDate(value) {
   return { value: cleaned };
 }
 
-function validatePerson({ name, email, password, jobTitle, gender, hireDate }) {
+function parseDailyLeaveCost(raw) {
+  if (raw == null || raw === '') return { value: 0 };
+  const number = Number(raw);
+  if (!Number.isFinite(number) || number < 0) {
+    return { error: 'Daily leave cost must be 0 or greater' };
+  }
+  return { value: Math.round(number * 100) / 100 };
+}
+
+function validatePerson({ name, email, password, jobTitle, gender, hireDate, dailyLeaveCost }) {
   const cleanedName = cleanText(name);
   const cleanedEmail = cleanEmail(email);
   const cleanedPassword = String(password ?? '');
   const cleanedTitle = cleanText(jobTitle);
   const genderResult = validateGender(gender);
   const hireDateResult = validateHireDate(hireDate);
+  const costResult = parseDailyLeaveCost(dailyLeaveCost);
 
   if (!cleanedName || cleanedName.length > 80) {
     return { error: 'Enter a name up to 80 characters' };
@@ -51,6 +61,7 @@ function validatePerson({ name, email, password, jobTitle, gender, hireDate }) {
   }
   if (genderResult.error) return { error: genderResult.error };
   if (hireDateResult.error) return { error: hireDateResult.error };
+  if (costResult.error) return { error: costResult.error };
 
   return {
     value: {
@@ -60,6 +71,7 @@ function validatePerson({ name, email, password, jobTitle, gender, hireDate }) {
       jobTitle: cleanedTitle,
       gender: genderResult.value,
       hireDate: hireDateResult.value,
+      dailyLeaveCost: costResult.value,
     },
   };
 }
@@ -73,13 +85,14 @@ function validateCompanyName(name) {
 }
 
 /** Validate employee/staff profile on edit; password is optional (leave blank to keep). */
-function validatePersonUpdate({ name, email, password, jobTitle, gender, hireDate }) {
+function validatePersonUpdate({ name, email, password, jobTitle, gender, hireDate, dailyLeaveCost }) {
   const cleanedName = cleanText(name);
   const cleanedEmail = cleanEmail(email);
   const cleanedPassword = String(password ?? '');
   const cleanedTitle = cleanText(jobTitle);
   const genderResult = validateGender(gender);
   const hireDateResult = validateHireDate(hireDate);
+  const costResult = parseDailyLeaveCost(dailyLeaveCost);
 
   if (!cleanedName || cleanedName.length > 80) {
     return { error: 'Enter a name up to 80 characters' };
@@ -95,6 +108,7 @@ function validatePersonUpdate({ name, email, password, jobTitle, gender, hireDat
   }
   if (genderResult.error) return { error: genderResult.error };
   if (hireDateResult.error) return { error: hireDateResult.error };
+  if (costResult.error) return { error: costResult.error };
 
   return {
     value: {
@@ -104,6 +118,7 @@ function validatePersonUpdate({ name, email, password, jobTitle, gender, hireDat
       jobTitle: cleanedTitle,
       gender: genderResult.value,
       hireDate: hireDateResult.value,
+      dailyLeaveCost: costResult.value,
     },
   };
 }
@@ -220,6 +235,9 @@ function publicUser(user) {
     jobTitle: user.jobTitle || '',
     gender: user.gender || '',
     hireDate: user.hireDate || null,
+    dailyLeaveCost: Number(user.dailyLeaveCost) || 0,
+    canAccessDashboard: Boolean(user.canAccessDashboard),
+    canAccessReports: Boolean(user.canAccessReports),
     department: publicDepartment(user.department),
     leaveApprovalChain,
     company: companyDoc

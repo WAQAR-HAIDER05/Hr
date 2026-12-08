@@ -13,4 +13,8 @@ export const errorClass = 'text-xs leading-5 text-danger'
 export const successTextClass = 'text-xs leading-5 text-secondary-dark'
 
 export const menuClass =
-  'z-[var(--ds-z-dropdown)] overflow-hidden rounded-lg border border-border bg-background p-1 shadow-lg'
+  'z-[var(--ds-z-dropdown)] rounded-lg border border-border bg-background p-1 shadow-lg'
+
+/** Scrollable dropdown / multi-select panel (visible scrollbar on long lists). */
+export const scrollableMenuClass =
+  'ds-menu-scroll max-h-56 overflow-x-hidden overflow-y-auto overscroll-contain'

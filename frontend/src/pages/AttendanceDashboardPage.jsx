@@ -26,7 +26,6 @@ const FILTER_MODES = [
 
 const SNAPSHOT_CARDS = [
   { key: 'onDuty', label: 'On duty / clocked in', tone: 'success', peopleKey: 'onDuty' },
-  { key: 'notOnLeave', label: 'Not on leave', tone: 'primary', peopleKey: 'notOnLeave' },
   { key: 'onLeave', label: 'On leave', tone: 'warning', peopleKey: 'onLeave' },
   { key: 'onVacation', label: 'Vacation', tone: 'accent', peopleKey: 'onVacation' },
   { key: 'onSick', label: 'Sick', tone: 'danger', peopleKey: 'onSick' },
@@ -48,7 +47,6 @@ const PERIOD_CARDS = [
 
 const PEOPLE_SECTIONS = [
   { key: 'onDuty', title: 'Clocked in now', empty: 'Nobody is clocked in right now.', tone: 'success' },
-  { key: 'notOnLeave', title: 'At work / not on leave', empty: 'No one marked as working.', tone: 'primary' },
   { key: 'onLeave', title: 'On leave', empty: 'Nobody on leave for this day.', tone: 'warning' },
   { key: 'onVacation', title: 'Vacation', empty: 'No one on vacation.', tone: 'accent' },
   { key: 'onSick', title: 'Sick leave', empty: 'No one on sick leave.', tone: 'danger' },
@@ -403,7 +401,7 @@ export default function AttendanceDashboardPage() {
                 empty={focusedMeta?.empty || 'No people in this group.'}
                 tone={focusedMeta?.tone || 'neutral'}
               />
-              {['notOnLeave', 'onLeave', 'overtime']
+              {['onLeave', 'overtime']
                 .filter((key) => key !== focus)
                 .map((key) => {
                   const section = PEOPLE_SECTIONS.find((item) => item.key === key)

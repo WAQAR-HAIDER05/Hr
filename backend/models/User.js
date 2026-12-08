@@ -34,6 +34,11 @@ const userSchema = new mongoose.Schema(
     },
     // Used by leave policy (14 vs 21 annual days by years of service)
     hireDate: { type: String, default: null },
+    // Optional daily cost used for leave-balance financial value in reports
+    dailyLeaveCost: { type: Number, default: 0, min: 0 },
+    // Company-admin grants (extras beyond role defaults)
+    canAccessDashboard: { type: Boolean, default: false },
+    canAccessReports: { type: Boolean, default: false },
     // Ordered leave approvers (any staff: Manager, HOD, HR, …). Empty = not configured yet.
     leaveApprovalChain: {
       type: [

@@ -1,10 +1,11 @@
 /**
  * App router: maps auth role + path to the correct page.
- * Attendance dashboard is company-admin only.
+ * Dashboard/reports also honor company-admin grants on the user.
  */
 import { useEffect, useState } from 'react'
 import { ToastProvider } from './design-system'
 import { AuthProvider, useAuth } from './lib/auth'
+import { canAccessDashboard, canAccessReports } from './lib/moduleAccess'
 import { navigate } from './lib/nav'
 import LoginPage from './pages/login/LoginPage.jsx'
 import AdminPage from './pages/admin/AdminPage.jsx'
@@ -14,6 +15,7 @@ import PolicyPage from './pages/company/PolicyPage.jsx'
 import UsersPage from './pages/company/UsersPage.jsx'
 import RolesPage from './pages/company/RolesPage.jsx'
 import LeaveHistoryPage from './pages/company/LeaveHistoryPage.jsx'
+import AttendanceLeaveReportsPage from './pages/company/AttendanceLeaveReportsPage.jsx'
 import EmployeePage from './pages/employee/EmployeePage.jsx'
 import LeaveRequestPage from './pages/employee/LeaveRequestPage.jsx'
 import OvertimeRequestPage from './pages/employee/OvertimeRequestPage.jsx'
@@ -38,28 +40,28 @@ function companyPathAllowed(path) {
     || path === '/company/users'
     || path === '/company/roles'
     || path === '/company/leave-history'
+    || path === '/company/reports/attendance-leave'
 }
 
-/** Paths employees may open. */
-function employeePathAllowed(path) {
-  return path === '/me'
+function employeePathAllowed(user, path) {
+  if (path === '/me'
     || path === '/me/leave'
     || path === '/me/overtime'
     || path === '/me/approvals'
-    || path === '/me/approvals/history'
+    || path === '/me/approvals/history') {
+    return true
+  }
+  if (path === '/me/reports') return canAccessReports(user)
+  if (path === '/me/dashboard') return canAccessDashboard(user)
+  return false
 }
 
-/** Approver home + history paths (no attendance dashboard). */
-function approverPathAllowed(role, path) {
-  if (role === 'hod') {
-    return path === '/hod' || path === '/hod/history'
-  }
-  if (role === 'hr') {
-    return path === '/hr' || path === '/hr/history'
-  }
-  if (role === 'finance') {
-    return path === '/finance' || path === '/finance/history'
-  }
+function approverPathAllowed(user, path) {
+  const role = user.role
+  const home = role === 'hod' ? '/hod' : `/${role}`
+  if (path === home || path === `${home}/history`) return true
+  if (path === `${home}/reports`) return canAccessReports(user)
+  if (path === `${home}/dashboard`) return canAccessDashboard(user)
   return false
 }
 
@@ -71,11 +73,27 @@ function destination(user, path) {
   if (!user) return path === '/login' ? null : '/login'
   if (user.role === 'super_admin') return path === '/admin' ? null : '/admin'
   if (user.role === 'company') return companyPathAllowed(path) ? null : '/company'
-  if (user.role === 'employee') return employeePathAllowed(path) ? null : '/me'
+  if (user.role === 'employee') return employeePathAllowed(user, path) ? null : '/me'
   if (user.role === 'hod' || user.role === 'hr' || user.role === 'finance') {
-    return approverPathAllowed(user.role, path) ? null : `/${user.role === 'hod' ? 'hod' : user.role}`
+    return approverPathAllowed(user, path) ? null : `/${user.role}`
   }
   return '/login'
+}
+
+function isReportsPath(path) {
+  return path === '/company/reports/attendance-leave'
+    || path === '/hr/reports'
+    || path === '/hod/reports'
+    || path === '/finance/reports'
+    || path === '/me/reports'
+}
+
+function isDashboardPath(path) {
+  return path === '/company/attendance/dashboard'
+    || path === '/hr/dashboard'
+    || path === '/hod/dashboard'
+    || path === '/finance/dashboard'
+    || path === '/me/dashboard'
 }
 
 function Router() {
@@ -100,8 +118,15 @@ function Router() {
   if (!ready) return <LoadingScreen />
   if (!user) return <LoginPage />
   if (user.role === 'super_admin') return <AdminPage />
+
+  if (isDashboardPath(path) && canAccessDashboard(user)) {
+    return <AttendanceDashboardPage />
+  }
+  if (isReportsPath(path) && canAccessReports(user)) {
+    return <AttendanceLeaveReportsPage />
+  }
+
   if (user.role === 'company') {
-    if (path === '/company/attendance/dashboard') return <AttendanceDashboardPage />
     if (path === '/company/attendance') return <AttendancePage />
     if (path === '/company/policy') return <PolicyPage />
     if (path === '/company/users') return <UsersPage />

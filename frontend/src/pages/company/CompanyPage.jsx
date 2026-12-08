@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Alert, Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, ConfirmDialog, DatePicker, EmailInput, Input, PageHeader, PasswordInput, Select, Table } from '../../design-system'
 import { api } from '../../lib/api'
 import { parseISODate, toISODate } from '../../lib/attendance'
@@ -12,6 +12,7 @@ const emptyForm = {
   departmentId: '',
   gender: '',
   hireDate: null,
+  dailyLeaveCost: '0',
   leaveApprovalChain: [],
 }
 
@@ -131,6 +132,19 @@ export default function CompanyPage() {
     })
   }
 
+  const approverById = useMemo(() => {
+    const byId = new Map()
+    for (const person of employees) {
+      if (!person?.id) continue
+      byId.set(String(person.id), person)
+    }
+    for (const person of approverCandidates) {
+      if (!person?.id) continue
+      byId.set(String(person.id), { ...(byId.get(String(person.id)) || {}), ...person })
+    }
+    return byId
+  }, [employees, approverCandidates])
+
   function updateApproverRow(index, value) {
     setForm((current) => {
       const next = [...current.leaveApprovalChain]
@@ -205,6 +219,7 @@ export default function CompanyPage() {
       departmentId: employee.department?.id || '',
       gender: employee.gender || '',
       hireDate: employee.hireDate ? parseISODate(employee.hireDate) : null,
+      dailyLeaveCost: String(employee.dailyLeaveCost ?? 0),
       leaveApprovalChain: Array.isArray(employee.leaveApprovalChain)
         ? employee.leaveApprovalChain.map(String)
         : [],
@@ -240,6 +255,7 @@ export default function CompanyPage() {
         departmentId: form.departmentId,
         gender: form.gender,
         hireDate: form.hireDate ? toISODate(form.hireDate) : null,
+        dailyLeaveCost: Number(form.dailyLeaveCost) || 0,
         leaveApprovalChain: chain,
       }
       if (editingEmployeeId) {
@@ -389,11 +405,36 @@ export default function CompanyPage() {
                   onChange={(value) => setForm((current) => ({ ...current, hireDate: value }))}
                   hint="Used for annual leave entitlement (14 or 21 days)"
                 />
+                <Input
+                  label="Daily leave cost"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={form.dailyLeaveCost}
+                  onChange={update('dailyLeaveCost')}
+                  hint="Optional daily salary rate · leave value = days × rate; OT hourly = rate ÷ standard day hours"
+                />
                 <div className="rounded-lg border border-border p-3">
                   <p className="text-sm font-medium text-foreground">Leave approvers</p>
                   <p className="mt-1 text-xs text-muted">
-                    Empty by default. Add at least one person — Manager, HOD, HR, finance, or any staff — in the order they should approve.
+                    Add people in the order leave should be approved (for example HOD → HR → Finance).
                   </p>
+                  {form.leaveApprovalChain.some(Boolean) ? (
+                    <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-lg bg-surface px-3 py-2">
+                      {form.leaveApprovalChain.map((userId, index) => {
+                        const person = approverById.get(String(userId))
+                        if (!userId) return null
+                        return (
+                          <span key={`preview-${index}`} className="inline-flex items-center gap-1.5 text-xs">
+                            {index > 0 ? <span className="text-muted" aria-hidden="true">→</span> : null}
+                            <span className="rounded-md border border-border bg-background px-2 py-1 font-medium text-foreground">
+                              {person ? approverLabel(person) : 'Selected person'}
+                            </span>
+                          </span>
+                        )
+                      })}
+                    </div>
+                  ) : null}
                   <div className="mt-3 flex flex-col gap-3">
                     {form.leaveApprovalChain.length === 0 ? (
                       <p className="text-xs text-muted">No approvers yet.</p>
@@ -402,7 +443,7 @@ export default function CompanyPage() {
                       <div key={`approver-${index}`} className="flex items-end gap-2">
                         <div className="min-w-0 flex-1">
                           <Select
-                            label={`Step ${index + 1}`}
+                            label={index === 0 ? 'First approver' : index === form.leaveApprovalChain.length - 1 && index > 0 ? 'Final approver' : `Next approver`}
                             required
                             value={userId}
                             onChange={(value) => updateApproverRow(index, value)}
@@ -529,10 +570,26 @@ export default function CompanyPage() {
               sortable: false,
               render: (people) => {
                 const list = Array.isArray(people) ? people : []
-                if (!list.length) return '—'
-                return list
-                  .map((person, index) => `${index + 1}. ${person.name}${person.roleLabel ? ` (${person.roleLabel})` : ''}`)
-                  .join(' → ')
+                if (!list.length) {
+                  return <span className="text-muted">Not set</span>
+                }
+                return (
+                  <div className="flex max-w-md flex-wrap items-center gap-1.5">
+                    {list.map((person, index) => (
+                      <span key={`${person.id || person.name}-${index}`} className="inline-flex items-center gap-1.5">
+                        {index > 0 ? (
+                          <span className="text-muted" aria-hidden="true">→</span>
+                        ) : null}
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-xs">
+                          <span className="font-medium text-foreground">{person.name}</span>
+                          {person.roleLabel ? (
+                            <span className="text-muted">{person.roleLabel}</span>
+                          ) : null}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                )
               },
             },
             {

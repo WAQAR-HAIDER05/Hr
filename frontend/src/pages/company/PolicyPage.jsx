@@ -26,6 +26,7 @@ const emptyPolicy = {
   overtimeMultiplier: 1.25,
   overtimeRequiresHodApproval: true,
   publicHolidayWorkMultiplier: 1.5,
+  standardWorkingHours: 9,
 }
 
 function asNumber(value, fallback = 0) {
@@ -97,6 +98,7 @@ export default function PolicyPage() {
     const paternity = asNumber(policy.paternityLeaveDays, 2)
     const ot = asNumber(policy.overtimeMultiplier, 1.25)
     const ph = asNumber(policy.publicHolidayWorkMultiplier, 1.5)
+    const standardHours = asNumber(policy.standardWorkingHours, 9)
     return {
       under5,
       from5,
@@ -107,6 +109,7 @@ export default function PolicyPage() {
       paternity,
       ot,
       ph,
+      standardHours,
       hod: Boolean(policy.overtimeRequiresHodApproval),
     }
   }, [policy])
@@ -127,6 +130,7 @@ export default function PolicyPage() {
         overtimeMultiplier: Number(policy.overtimeMultiplier),
         overtimeRequiresHodApproval: Boolean(policy.overtimeRequiresHodApproval),
         publicHolidayWorkMultiplier: Number(policy.publicHolidayWorkMultiplier),
+        standardWorkingHours: Number(policy.standardWorkingHours),
       }
       const data = await api('/api/company/policy', { method: 'PUT', body })
       setPolicy({ ...emptyPolicy, ...data.policy })
@@ -303,6 +307,20 @@ export default function PolicyPage() {
                     onChange={updateNumber('publicHolidayWorkMultiplier')}
                   />
                 </Field>
+                <Field
+                  label="Standard working hours / day"
+                  hint="Reference day length for attendance reports (overtime vs short hours)"
+                >
+                  <Input
+                    type="number"
+                    min="0.25"
+                    step="0.25"
+                    required
+                    aria-label="Standard working hours per day"
+                    value={policy.standardWorkingHours}
+                    onChange={updateNumber('standardWorkingHours')}
+                  />
+                </Field>
               </div>
               <div className="border-t border-border px-5 py-4">
                 <Switch
@@ -343,6 +361,11 @@ export default function PolicyPage() {
                 <SummaryRow label="Paternity" value={`${preview.paternity}d`} note="Male only" />
                 <SummaryRow label="Overtime credit" value={`×${preview.ot}`} />
                 <SummaryRow label="PH work credit" value={`×${preview.ph}`} note="Per PW day" />
+                <SummaryRow
+                  label="Standard day"
+                  value={`${preview.standardHours}h`}
+                  note="Report OT / short hours baseline"
+                />
                 <SummaryRow
                   label="OT HOD gate"
                   value={preview.hod ? 'Required' : 'Off'}

@@ -40,6 +40,7 @@ app.use('/api/users', usersRoutes); // User management (role assignment)
 app.use('/api/roles', rolesRoutes); // Company role catalog
 app.use('/api/leaves', leaveRoutes);
 app.use('/api/overtime', overtimeRoutes);
+app.use('/api/reports', require('./routes/reports'));
 
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);

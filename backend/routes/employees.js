@@ -107,6 +107,7 @@ router.post('/', asyncHandler(async (req, res) => {
     jobTitle: req.body.jobTitle,
     gender: req.body.gender,
     hireDate: req.body.hireDate,
+    dailyLeaveCost: req.body.dailyLeaveCost,
   });
   if (person.error) {
     return res.status(400).json({ success: false, message: person.error });
@@ -143,6 +144,7 @@ router.post('/', asyncHandler(async (req, res) => {
     jobTitle: person.value.jobTitle,
     gender: person.value.gender,
     hireDate: person.value.hireDate,
+    dailyLeaveCost: person.value.dailyLeaveCost,
     leaveApprovalChain: approvers.value,
     leaveApprovers: { hod: null, hr: null, finance: null },
   });
@@ -181,6 +183,7 @@ router.patch('/:id', asyncHandler(async (req, res) => {
     jobTitle: req.body.jobTitle,
     gender: req.body.gender,
     hireDate: req.body.hireDate,
+    dailyLeaveCost: req.body.dailyLeaveCost,
   });
   if (person.error) {
     return res.status(400).json({ success: false, message: person.error });
@@ -225,6 +228,7 @@ router.patch('/:id', asyncHandler(async (req, res) => {
   employee.jobTitle = person.value.jobTitle;
   employee.gender = person.value.gender;
   employee.hireDate = person.value.hireDate;
+  employee.dailyLeaveCost = person.value.dailyLeaveCost;
   employee.department = department ? department._id : null;
   if (person.value.password) {
     employee.passwordHash = await bcrypt.hash(person.value.password, 10);
