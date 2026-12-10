@@ -67,13 +67,24 @@ async function syncAttendanceHours(companyId, employeeId, date, markedBy) {
 
 async function todayPayload(employeeId, date) {
   const punches = await punchesForDay(employeeId, date);
-  const open = punches.find((punch) => !punch.clockOut) || null;
+  // Prefer today's open punch; otherwise surface any leftover open punch (prior day)
+  // so the UI stays in sync with clock-in's global uniqueness check.
+  let open = punches.find((punch) => !punch.clockOut) || null;
+  if (!open) {
+    open = await TimePunch.findOne({ employee: employeeId, clockOut: null });
+  }
   const completed = punches.filter((punch) => punch.clockOut).map(publicPunch);
   const closedHours = completed.reduce((sum, punch) => sum + (punch.hours || 0), 0);
+  const openPublic = open ? publicPunch(open) : null;
+  // If the open punch is from another day, prepend it so the list reflects reality
+  const punchList = punches.map(publicPunch);
+  if (openPublic && openPublic.date !== date && !punchList.some((p) => p.id === openPublic.id)) {
+    punchList.unshift(openPublic);
+  }
   return {
     date,
-    open: open ? publicPunch(open) : null,
-    punches: punches.map(publicPunch),
+    open: openPublic,
+    punches: punchList,
     completed,
     hours: Math.round(closedHours * 100) / 100,
   };
@@ -204,7 +215,8 @@ router.post('/clock-out', requireRole('employee'), asyncHandler(async (req, res)
   const policy = policyOf(company);
   await creditOtFromWork(req.user._id, open.date, workedHours, policy.overtimeMultiplier);
 
-  const payload = await todayPayload(req.user._id, open.date);
+  // Always return calendar-today payload so the card matches after closing a prior-day open punch
+  const payload = await todayPayload(req.user._id, todayISO());
   return res.json({ success: true, punch: publicPunch(open), ...payload });
 }));
 

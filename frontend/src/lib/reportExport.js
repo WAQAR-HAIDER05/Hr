@@ -43,9 +43,9 @@ export function buildReportMeta({
 
 export function matrixFromColumns(columns, rows) {
   const headers = columns.map((col) => col.header)
-  const body = (rows || []).map((row) => columns.map((col) => {
+  const body = (rows || []).map((row, rowIndex) => columns.map((col) => {
     try {
-      const raw = typeof col.value === 'function' ? col.value(row) : row?.[col.key]
+      const raw = typeof col.value === 'function' ? col.value(row, rowIndex) : row?.[col.key]
       if (raw == null || raw === '') return '—'
       return String(raw)
     } catch {

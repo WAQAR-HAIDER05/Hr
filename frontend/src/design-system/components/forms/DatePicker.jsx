@@ -67,7 +67,7 @@ export function DatePicker({
         ) : null}
       </div>
       {open ? (
-        <div className={cn(menuClass, 'absolute top-full left-0 z-[var(--ds-z-dropdown)] mt-2 w-[20rem] p-3')} role="dialog" aria-label={label || 'Choose a date'}>
+        <div className={cn(menuClass, 'absolute top-full left-0 z-[var(--ds-z-overlay)] mt-2 w-[20rem] p-3')} role="dialog" aria-label={label || 'Choose a date'}>
           <Calendar value={selected} onChange={commit} />
         </div>
       ) : null}

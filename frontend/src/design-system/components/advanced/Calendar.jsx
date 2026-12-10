@@ -1,11 +1,32 @@
 import { useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { IconButton } from '../buttons/Button'
-import { addMonths, buildMonthGrid, formatMonth, isSameDay, weekdayLabels } from '../../utils/date'
+import { addMonths, buildMonthGrid, formatMonth, isSameDay, startOfDay, weekdayLabels } from '../../utils/date'
 import { cn } from '../../utils/cn'
 
-export function Calendar({ value, onChange, month, onMonthChange, className }) {
-  const [internalMonth, setInternalMonth] = useState(() => month ?? value ?? new Date())
+function isInRange(date, start, end) {
+  if (!date || !start || !end) return false
+  const time = startOfDay(date).getTime()
+  const from = startOfDay(start).getTime()
+  const to = startOfDay(end).getTime()
+  const min = Math.min(from, to)
+  const max = Math.max(from, to)
+  return time > min && time < max
+}
+
+export function Calendar({
+  value,
+  onChange,
+  startValue,
+  endValue,
+  month,
+  onMonthChange,
+  className,
+}) {
+  const rangeMode = startValue !== undefined || endValue !== undefined
+  const [internalMonth, setInternalMonth] = useState(() => (
+    month ?? endValue ?? startValue ?? value ?? new Date()
+  ))
   const [today] = useState(() => new Date())
   const visibleMonth = month ?? internalMonth
   const cells = buildMonthGrid(visibleMonth)
@@ -42,7 +63,10 @@ export function Calendar({ value, onChange, month, onMonthChange, className }) {
         ))}
         {cells.map((date, index) => {
           if (!date) return <span key={`empty-${index}`} />
-          const selected = isSameDay(date, value)
+          const selected = rangeMode
+            ? isSameDay(date, startValue) || isSameDay(date, endValue)
+            : isSameDay(date, value)
+          const inRange = rangeMode && isInRange(date, startValue, endValue)
           const isToday = isSameDay(date, today)
           return (
             <button
@@ -54,8 +78,10 @@ export function Calendar({ value, onChange, month, onMonthChange, className }) {
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30',
                 selected
                   ? 'bg-primary font-medium text-primary-foreground'
-                  : 'text-foreground hover:bg-surface',
-                !selected && isToday && 'ring-1 ring-primary/40',
+                  : inRange
+                    ? 'bg-primary/10 text-foreground'
+                    : 'text-foreground hover:bg-surface',
+                !selected && !inRange && isToday && 'ring-1 ring-primary/40',
               )}
               aria-pressed={selected}
               aria-label={date.toLocaleDateString('en-GB', { dateStyle: 'full' })}

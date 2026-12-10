@@ -8,12 +8,20 @@ const mongoose = require('mongoose');
 const Attendance = require('../models/Attendance');
 const Company = require('../models/Company');
 const Department = require('../models/Department');
+const PublicHoliday = require('../models/PublicHoliday');
 const TimePunch = require('../models/TimePunch');
 const User = require('../models/User');
 const { asyncHandler, companyIdOf, requireAuth } = require('../middleware/auth');
 const { requireReportsAccess } = require('../utils/moduleAccess');
 const { isISODate, todayISO } = require('../utils/validators');
-const { daysOfMonth, isMonth, publicCatalog } = require('../utils/attendanceCodes');
+const {
+  daysOfMonth,
+  isMonth,
+  normalizeCode,
+  publicCatalog,
+  resolveCell,
+  weekendDaysOf,
+} = require('../utils/attendanceCodes');
 const LeaveRequest = require('../models/LeaveRequest');
 const OvertimeRequest = require('../models/OvertimeRequest');
 const { entitlementsFor, policyOf } = require('../utils/leavePolicy');
@@ -31,15 +39,28 @@ const {
 } = require('../utils/financialCost');
 
 const LEAVE_TYPE_LABELS = {
-  V: 'Annual leave',
-  U: 'Unpaid leave',
-  S: 'Sick leave',
+  V: 'Annual Leave',
+  U: 'Unpaid Leave',
+  S: 'Sick Leave',
   M: 'Maternity',
   PF: 'Paternity',
-  OVL: 'Overtime leave',
-  E: 'Emergency leave',
+  OVL: 'Overtime Leave',
+  E: 'Emergency Leave',
   PT: 'Public Taken',
 };
+
+/** Leave types shown on balance reports A/B (remaining/entitlement or used). */
+const BALANCE_LEAVE_TYPES = [
+  { code: 'S', label: 'Sick leave', entitlementKey: 'sickEntitlement' },
+  { code: 'V', label: 'Annual leave', entitlementKey: 'annualEntitlement' },
+  { code: 'M', label: 'Maternity leave', entitlementKey: 'maternityEntitlement' },
+  { code: 'PF', label: 'Paternity leave', entitlementKey: 'paternityEntitlement' },
+  { code: 'U', label: 'Unpaid leave', entitlementKey: null },
+  { code: 'E', label: 'Emergency leave', entitlementKey: null },
+  { code: 'OVL', label: 'Overtime leave', entitlementKey: null },
+  { code: 'PT', label: 'Public taken', entitlementKey: null },
+];
+const BALANCE_LEAVE_CODES = BALANCE_LEAVE_TYPES.map((item) => item.code);
 
 const VACATION_KINDS = new Set([
   'balance',
@@ -186,6 +207,29 @@ function resolveReportRange(query, today) {
     return { period: 'today', start: today, end: today, label: 'Today' };
   }
 
+  if (period === 'yesterday') {
+    const day = addDaysISO(today, -1);
+    return { period: 'yesterday', start: day, end: day, label: 'Yesterday' };
+  }
+
+  if (period === 'last7' || period === 'last_7_days') {
+    return {
+      period: 'last7',
+      start: addDaysISO(today, -6),
+      end: today,
+      label: 'Last 7 days',
+    };
+  }
+
+  if (period === 'last30' || period === 'last_30_days') {
+    return {
+      period: 'last30',
+      start: addDaysISO(today, -29),
+      end: today,
+      label: 'Last 30 days',
+    };
+  }
+
   if (period === 'week' || period === 'this_week') {
     let { start, end } = weekRangeContaining(today);
     if (end > today) end = today;
@@ -208,6 +252,22 @@ function resolveReportRange(query, today) {
     }
     const end = to > today ? today : to;
     return { period: 'custom', start: from, end, label: `${from} → ${end}` };
+  }
+
+  // Snapshot date for current-balance / currently-on-leave reports
+  if (period === 'as_of' || period === 'asof') {
+    const asOf = String(query.asOf || query.from || today).trim();
+    if (!isISODate(asOf)) {
+      return { error: 'Choose a valid as-of date' };
+    }
+    const end = asOf > today ? today : asOf;
+    return {
+      period: 'as_of',
+      start: end,
+      end,
+      asOf: end,
+      label: `As of ${end}`,
+    };
   }
 
   // month / this_month (default)
@@ -249,7 +309,7 @@ function leaveStatusLabel(status) {
   if (status === 'approved') return 'Approved';
   if (status === 'rejected') return 'Rejected';
   if (status === 'returned') return 'Sent back';
-  if (String(status || '').startsWith('pending')) return 'Pending approval';
+  if (String(status || '').startsWith('pending')) return 'Pending';
   return status || 'Unknown';
 }
 
@@ -342,12 +402,36 @@ router.get('/filters', asyncHandler(async (req, res) => {
     types: REPORT_TYPES,
     standardWorkingHours: policy.standardWorkingHours,
     vacationKinds: [
-      { value: 'balance', label: 'A · Vacation balance up-to-date' },
-      { value: 'balance-approved', label: 'B · Balance with approved vacations' },
-      { value: 'taken', label: 'C · Vacations taken in period' },
-      { value: 'current', label: 'D · Currently on vacation' },
-      { value: 'approved', label: 'E · Approved vacations' },
-      { value: 'pending', label: 'F · Pending vacations' },
+      {
+        value: 'balance',
+        label: 'A · Vacation balance up-to-date',
+        description: 'Current leave entitlement, used days and remaining balance for each employee as of the selected date (not a date-range transaction list).',
+      },
+      {
+        value: 'balance-approved',
+        label: 'B · Balance with approved vacations',
+        description: 'Same as current balance, also subtracting approved upcoming leave that is booked after the as-of date.',
+      },
+      {
+        value: 'taken',
+        label: 'C · Vacations taken in period',
+        description: 'Leave requests that overlap the selected date range (Today shows only leave covering today).',
+      },
+      {
+        value: 'current',
+        label: 'D · Currently on vacation',
+        description: 'Employees whose approved leave covers the as-of date (who are on leave that day).',
+      },
+      {
+        value: 'approved',
+        label: 'E · Approved vacations',
+        description: 'Approved leave requests that overlap the selected date range.',
+      },
+      {
+        value: 'pending',
+        label: 'F · Pending vacations',
+        description: 'Leave requests still awaiting approval that overlap the selected date range.',
+      },
     ],
   });
 }));
@@ -456,20 +540,22 @@ router.get('/attendance-leave', asyncHandler(async (req, res) => {
 }));
 
 /**
- * Individual employee attendance report from clock punches.
+ * Attendance report from clock punches.
+ * Accepts departmentIds / employeeIds (and legacy single employeeId).
  * Uses company standardWorkingHours (default 9) for OT vs short hours.
  */
 router.get('/employee-attendance', asyncHandler(async (req, res) => {
   const companyId = requireCompany(req, res);
   if (!companyId) return undefined;
 
+  // Legacy single-employee param merges into employeeIds scope.
+  const legacyEmployeeId = String(req.query.employeeId || '').trim();
+  if (legacyEmployeeId && mongoose.isValidObjectId(legacyEmployeeId) && !req.query.employeeIds) {
+    req.query.employeeIds = legacyEmployeeId;
+  }
+
   const access = await resolveReportAccess(req, res, companyId);
   if (!access) return undefined;
-
-  const employeeId = String(req.query.employeeId || '').trim();
-  if (!mongoose.isValidObjectId(employeeId)) {
-    return res.status(400).json({ success: false, message: 'Choose an employee' });
-  }
 
   const today = todayISO();
   const range = resolveReportRange(req.query, today);
@@ -477,41 +563,35 @@ router.get('/employee-attendance', asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, message: range.error });
   }
 
-  const [company, employee] = await Promise.all([
+  const staffFilter = applyStaffScope({
+    company: companyId,
+    role: { $in: STAFF_ROLES },
+  }, access);
+
+  const [company, employees] = await Promise.all([
     Company.findById(companyId).select('policy name'),
-    User.findOne({
-      _id: employeeId,
-      company: companyId,
-      role: { $in: STAFF_ROLES },
-    })
+    User.find(staffFilter)
       .select('name email jobTitle role department')
-      .populate('department', 'name'),
+      .populate('department', 'name')
+      .sort({ name: 1 }),
   ]);
-
-  if (!employee) {
-    return res.status(404).json({ success: false, message: 'Employee not found in this company' });
-  }
-
-  if (access.allowedDepartmentIds) {
-    const deptId = String(employee.department?._id || employee.department || '');
-    if (!access.allowedDepartmentIds.includes(deptId)) {
-      return res.status(403).json({
-        success: false,
-        message: 'Employee is outside your authorized departments',
-      });
-    }
-  }
 
   const policy = policyOf(company);
   const standardHours = Number(policy.standardWorkingHours) || 9;
+  const employeeIds = employees.map((employee) => employee._id);
 
-  const punches = await TimePunch.find({
-    company: companyId,
-    employee: employee._id,
-    date: { $gte: range.start, $lte: range.end },
-  }).sort({ date: 1, clockIn: 1 });
+  const punches = employeeIds.length
+    ? await TimePunch.find({
+      company: companyId,
+      employee: { $in: employeeIds },
+      date: { $gte: range.start, $lte: range.end },
+    }).sort({ date: 1, clockIn: 1 })
+    : [];
 
-  const person = publicEmployee(employee, access.includeFinancial);
+  const peopleById = new Map(
+    employees.map((employee) => [String(employee._id), publicEmployee(employee, access.includeFinancial)]),
+  );
+
   let totalWorkedHours = 0;
   let totalOvertimeHours = 0;
   let totalShortHours = 0;
@@ -519,6 +599,11 @@ router.get('/employee-attendance', asyncHandler(async (req, res) => {
   let openDays = 0;
 
   const rows = punches.map((punch) => {
+    const person = peopleById.get(String(punch.employee)) || {
+      id: String(punch.employee),
+      name: '—',
+      department: null,
+    };
     const workedHours = punch.clockOut ? hoursBetween(punch.clockIn, punch.clockOut) : null;
     let variation = null;
     let overtimeHours = null;
@@ -540,6 +625,7 @@ router.get('/employee-attendance', asyncHandler(async (req, res) => {
       id: String(punch._id),
       employeeId: person.id,
       employeeName: person.name,
+      employee: person,
       department: person.department,
       date: punch.date,
       signIn: formatClock(punch.clockIn),
@@ -552,6 +638,10 @@ router.get('/employee-attendance', asyncHandler(async (req, res) => {
     };
   });
 
+  const singleEmployee = employees.length === 1
+    ? publicEmployee(employees[0], access.includeFinancial)
+    : null;
+
   return res.json({
     success: true,
     range: {
@@ -560,10 +650,12 @@ router.get('/employee-attendance', asyncHandler(async (req, res) => {
       endDate: range.end,
       label: range.label,
     },
-    employee: person,
+    employee: singleEmployee,
+    employees: employees.map((employee) => publicEmployee(employee, access.includeFinancial)),
     standardWorkingHours: standardHours,
     rows,
     summary: {
+      employeeCount: employees.length,
       daysWithPunches: rows.length,
       completeDays,
       openDays,
@@ -573,6 +665,422 @@ router.get('/employee-attendance', asyncHandler(async (req, res) => {
       hoursAboveStandard: round2(totalOvertimeHours),
       hoursBelowStandard: round2(totalShortHours),
     },
+  });
+}));
+
+function enumerateDatesISO(start, end) {
+  const dates = [];
+  let cursor = start;
+  while (cursor <= end) {
+    dates.push(cursor);
+    cursor = addDaysISO(cursor, 1);
+  }
+  return dates;
+}
+
+function shortDateLabel(isoDate) {
+  const [year, month, day] = isoDate.split('-').map(Number);
+  const date = new Date(year, month - 1, day);
+  const monthLabel = date.toLocaleDateString('en-GB', { month: 'short' });
+  return `${day}-${monthLabel}`;
+}
+
+function matrixCellFromCode(code, holidayName = null) {
+  if (!code) return null;
+  const normalized = normalizeCode(code) || code;
+  if (normalized === 'OW' || normalized === 'O') {
+    return { kind: 'code', code: normalized, display: 'OFF', tone: 'off' };
+  }
+  if (normalized === 'V') {
+    return { kind: 'code', code: 'V', display: 'V', tone: 'vacation' };
+  }
+  if (normalized === 'PH') {
+    return {
+      kind: 'code',
+      code: 'PH',
+      display: 'PH',
+      tone: 'holiday',
+      holidayName: holidayName || null,
+    };
+  }
+  // Catalog uses Ab; older auto-marks used AB — same absent style either way
+  if (normalized === 'Ab' || String(code).toUpperCase() === 'AB') {
+    return { kind: 'code', code: 'Ab', display: 'Ab', tone: 'absent' };
+  }
+  return { kind: 'code', code: normalized, display: normalized, tone: 'mark' };
+}
+
+/**
+ * Attendance matrix report: employees × days (hours / OFF / V / codes).
+ */
+router.get('/attendance-matrix', asyncHandler(async (req, res) => {
+  const companyId = requireCompany(req, res);
+  if (!companyId) return undefined;
+
+  const access = await resolveReportAccess(req, res, companyId);
+  if (!access) return undefined;
+
+  const today = todayISO();
+  const range = resolveReportRange(req.query, today);
+  if (range.error) {
+    return res.status(400).json({ success: false, message: range.error });
+  }
+
+  const staffFilter = applyStaffScope({
+    company: companyId,
+    role: { $in: STAFF_ROLES },
+  }, access);
+
+  const [company, employees, holidays] = await Promise.all([
+    Company.findById(companyId).select('policy name weekendDays'),
+    User.find(staffFilter)
+      .select('name email jobTitle role department hireDate createdAt')
+      .populate('department', 'name')
+      .sort({ name: 1 }),
+    PublicHoliday.find({
+      company: companyId,
+      date: { $gte: range.start, $lte: range.end },
+    })
+      .select('date name')
+      .sort({ date: 1 }),
+  ]);
+
+  const policy = policyOf(company);
+  const weekendDays = weekendDaysOf(company);
+  const standardHours = Number(policy.standardWorkingHours) || 9;
+  const dates = enumerateDatesISO(range.start, range.end);
+  const employeeIds = employees.map((employee) => employee._id);
+  const holidayDates = new Set(holidays.map((holiday) => holiday.date));
+  const holidayNameByDate = new Map(holidays.map((holiday) => [holiday.date, holiday.name]));
+
+  const [marks, punches] = employeeIds.length
+    ? await Promise.all([
+      Attendance.find({
+        company: companyId,
+        employee: { $in: employeeIds },
+        date: { $gte: range.start, $lte: range.end },
+      }).select('employee date code hours'),
+      TimePunch.find({
+        company: companyId,
+        employee: { $in: employeeIds },
+        date: { $gte: range.start, $lte: range.end },
+      }).select('employee date clockIn clockOut'),
+    ])
+    : [[], []];
+
+  const markByKey = new Map();
+  for (const mark of marks) {
+    markByKey.set(`${String(mark.employee)}:${mark.date}`, mark);
+  }
+
+  const hoursByKey = new Map();
+  const punchedDays = new Set();
+  for (const punch of punches) {
+    const key = `${String(punch.employee)}:${punch.date}`;
+    punchedDays.add(key);
+    if (!punch.clockOut) continue;
+    const hours = hoursBetween(punch.clockIn, punch.clockOut);
+    if (hours == null) continue;
+    hoursByKey.set(key, round2((hoursByKey.get(key) || 0) + hours));
+  }
+
+  function registrationDateForEmployee(employee) {
+    // AB starts from account registration (createdAt), then hire date as fallback
+    if (employee.createdAt) {
+      const created = new Date(employee.createdAt);
+      if (!Number.isNaN(created.getTime())) {
+        const m = String(created.getMonth() + 1).padStart(2, '0');
+        const d = String(created.getDate()).padStart(2, '0');
+        return `${created.getFullYear()}-${m}-${d}`;
+      }
+    }
+    if (employee.hireDate && isISODate(employee.hireDate)) return employee.hireDate;
+    return null;
+  }
+
+  const rows = employees.map((employee, index) => {
+    const person = publicEmployee(employee, access.includeFinancial);
+    const startDate = registrationDateForEmployee(employee);
+    const cells = {};
+    let workingHours = 0;
+    let hourDays = 0;
+
+    for (const date of dates) {
+      const key = `${String(employee._id)}:${date}`;
+      const mark = markByKey.get(key) || null;
+      const resolved = resolveCell(date, mark, weekendDays, holidayDates);
+      const holidayName = holidayNameByDate.get(date) || null;
+      const punchHours = hoursByKey.get(key);
+      const afterRegistration = !startDate || date >= startDate;
+
+      // Keep dummy/historical marks, punches, offs, holidays visible for the whole period.
+      // Only AB is limited to dates on/after the employee registered.
+      if (mark?.code === 'P') {
+        const presentHours = punchHours != null
+          ? punchHours
+          : (mark.hours != null ? round2(Number(mark.hours)) : standardHours);
+        cells[date] = {
+          kind: 'hours',
+          value: presentHours,
+          display: punchHours != null || mark.hours != null ? String(presentHours) : 'P',
+          code: 'P',
+        };
+        workingHours += presentHours;
+        hourDays += 1;
+        continue;
+      }
+
+      if (mark?.code) {
+        cells[date] = matrixCellFromCode(mark.code, holidayName);
+        continue;
+      }
+      if (punchHours != null) {
+        cells[date] = { kind: 'hours', value: punchHours, display: String(punchHours) };
+        workingHours += punchHours;
+        hourDays += 1;
+        continue;
+      }
+      if (punchedDays.has(key)) {
+        // Clocked in but not closed yet — present, hours pending
+        cells[date] = { kind: 'hours', value: null, display: '…' };
+        continue;
+      }
+      if (resolved.code) {
+        cells[date] = matrixCellFromCode(resolved.code, holidayName);
+      } else if (afterRegistration && resolved.kind === 'work' && date <= today) {
+        // Absent only after the employee account was registered
+        cells[date] = matrixCellFromCode('Ab');
+      } else {
+        cells[date] = { kind: 'empty', display: '' };
+      }
+    }
+
+    return {
+      id: person.id,
+      employeeId: person.id,
+      empCode: `EMP-${String(index + 1).padStart(3, '0')}`,
+      employeeName: person.name,
+      department: person.department,
+      startDate,
+      cells,
+      workingHours: round2(workingHours),
+      avgDay: hourDays ? round2(workingHours / hourDays) : 0,
+    };
+  });
+
+  return res.json({
+    success: true,
+    range: {
+      period: range.period,
+      startDate: range.start,
+      endDate: range.end,
+      label: range.label,
+    },
+    dates,
+    dateLabels: dates.map(shortDateLabel),
+    holidays: holidays.map((holiday) => ({
+      date: holiday.date,
+      name: holiday.name,
+      label: shortDateLabel(holiday.date),
+    })),
+    standardWorkingHours: standardHours,
+    rows,
+    rowCount: rows.length,
+  });
+}));
+
+function formatClockHM(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: false });
+}
+
+function formatWorkedHM(hours) {
+  const totalMin = Math.round(Number(hours) * 60);
+  if (!Number.isFinite(totalMin) || totalMin <= 0) return '';
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return `${h}:${String(m).padStart(2, '0')}`;
+}
+
+/**
+ * Attendance sheet: employee × day with Sign In / Sign Out / Worked Hours.
+ */
+router.get('/attendance-sheet', asyncHandler(async (req, res) => {
+  const companyId = requireCompany(req, res);
+  if (!companyId) return undefined;
+
+  const access = await resolveReportAccess(req, res, companyId);
+  if (!access) return undefined;
+
+  const today = todayISO();
+  const range = resolveReportRange(req.query, today);
+  if (range.error) {
+    return res.status(400).json({ success: false, message: range.error });
+  }
+
+  const staffFilter = applyStaffScope({
+    company: companyId,
+    role: { $in: STAFF_ROLES },
+  }, access);
+
+  const [company, employees, holidays] = await Promise.all([
+    Company.findById(companyId).select('policy name weekendDays'),
+    User.find(staffFilter)
+      .select('name email jobTitle role department hireDate createdAt')
+      .populate('department', 'name')
+      .sort({ name: 1 }),
+    PublicHoliday.find({
+      company: companyId,
+      date: { $gte: range.start, $lte: range.end },
+    })
+      .select('date name')
+      .sort({ date: 1 }),
+  ]);
+
+  const policy = policyOf(company);
+  const weekendDays = weekendDaysOf(company);
+  const standardHours = Number(policy.standardWorkingHours) || 9;
+  const dates = enumerateDatesISO(range.start, range.end);
+  const employeeIds = employees.map((employee) => employee._id);
+  const holidayDates = new Set(holidays.map((holiday) => holiday.date));
+  const holidayNameByDate = new Map(holidays.map((holiday) => [holiday.date, holiday.name]));
+
+  const [marks, punches] = employeeIds.length
+    ? await Promise.all([
+      Attendance.find({
+        company: companyId,
+        employee: { $in: employeeIds },
+        date: { $gte: range.start, $lte: range.end },
+      }).select('employee date code hours'),
+      TimePunch.find({
+        company: companyId,
+        employee: { $in: employeeIds },
+        date: { $gte: range.start, $lte: range.end },
+      }).select('employee date clockIn clockOut').sort({ clockIn: 1 }),
+    ])
+    : [[], []];
+
+  const markByKey = new Map();
+  for (const mark of marks) {
+    markByKey.set(`${String(mark.employee)}:${mark.date}`, mark);
+  }
+
+  const punchesByKey = new Map();
+  for (const punch of punches) {
+    const key = `${String(punch.employee)}:${punch.date}`;
+    if (!punchesByKey.has(key)) punchesByKey.set(key, []);
+    punchesByKey.get(key).push(punch);
+  }
+
+  function registrationDateForEmployee(employee) {
+    if (employee.createdAt) {
+      const created = new Date(employee.createdAt);
+      if (!Number.isNaN(created.getTime())) {
+        const m = String(created.getMonth() + 1).padStart(2, '0');
+        const d = String(created.getDate()).padStart(2, '0');
+        return `${created.getFullYear()}-${m}-${d}`;
+      }
+    }
+    if (employee.hireDate && isISODate(employee.hireDate)) return employee.hireDate;
+    return null;
+  }
+
+  const rows = employees.map((employee, index) => {
+    const person = publicEmployee(employee, access.includeFinancial);
+    const startDate = registrationDateForEmployee(employee);
+    const cells = {};
+
+    for (const date of dates) {
+      const key = `${String(employee._id)}:${date}`;
+      const mark = markByKey.get(key) || null;
+      const resolved = resolveCell(date, mark, weekendDays, holidayDates);
+      const dayPunches = punchesByKey.get(key) || [];
+      const afterRegistration = !startDate || date >= startDate;
+      const holidayName = holidayNameByDate.get(date) || null;
+
+      let signIn = '';
+      let signOut = '';
+      let worked = '';
+      let tone = null;
+
+      if (dayPunches.length) {
+        const first = dayPunches[0];
+        const last = dayPunches[dayPunches.length - 1];
+        signIn = formatClockHM(first.clockIn);
+        signOut = formatClockHM(last.clockOut);
+        let total = 0;
+        for (const punch of dayPunches) {
+          if (punch.clockOut) total += hoursBetween(punch.clockIn, punch.clockOut);
+        }
+        // Numeric hours only from real punches — never invent 9:00 without sign-in/out
+        worked = total > 0 ? formatWorkedHM(total) : (last.clockOut ? '' : '…');
+      } else if (mark?.code === 'P') {
+        worked = 'P';
+        tone = 'present';
+      } else if (mark?.code === 'OW' || mark?.code === 'O' || resolved.code === 'O' || resolved.code === 'OW') {
+        worked = 'OFF';
+        tone = 'off';
+      } else if (mark?.code === 'PH' || resolved.code === 'PH') {
+        worked = 'PH';
+        tone = 'holiday';
+      } else if (mark?.code === 'V') {
+        worked = 'V';
+        tone = 'vacation';
+      } else if (
+        normalizeCode(mark?.code) === 'Ab'
+        || String(mark?.code || '').toUpperCase() === 'AB'
+      ) {
+        worked = 'Ab';
+        tone = 'absent';
+      } else if (mark?.code) {
+        // Other leave / marks: S, M, PF, U, E, OVL, PT, …
+        worked = normalizeCode(mark.code) || mark.code;
+        tone = 'mark';
+      } else if (afterRegistration && resolved.kind === 'work' && date <= today) {
+        worked = 'Ab';
+        tone = 'absent';
+      }
+
+      cells[date] = {
+        signIn,
+        signOut,
+        worked,
+        tone,
+        holidayName,
+      };
+    }
+
+    return {
+      id: person.id,
+      employeeId: person.id,
+      empCode: `EMP-${String(index + 1).padStart(3, '0')}`,
+      employeeName: person.name,
+      department: person.department,
+      startDate,
+      cells,
+    };
+  });
+
+  return res.json({
+    success: true,
+    range: {
+      period: range.period,
+      startDate: range.start,
+      endDate: range.end,
+      label: range.label,
+    },
+    dates,
+    dateLabels: dates.map(shortDateLabel),
+    holidays: holidays.map((holiday) => ({
+      date: holiday.date,
+      name: holiday.name,
+      label: shortDateLabel(holiday.date),
+    })),
+    standardWorkingHours: standardHours,
+    rows,
+    rowCount: rows.length,
   });
 }));
 
@@ -633,91 +1141,119 @@ router.get('/vacations', asyncHandler(async (req, res) => {
     return res.json(emptyPayload);
   }
 
-  // ---- A / B: per-employee annual (V) balances ----
+  // ---- A / B: current leave balances as of a snapshot date (not a rolling period) ----
   if (kind === 'balance' || kind === 'balance-approved') {
+    const asOf = range.asOf || range.end || today;
+    let selectedTypes = BALANCE_LEAVE_TYPES;
+    if (req.query.types != null && String(req.query.types).trim() !== '') {
+      const wanted = new Set(
+        parseTypeList(req.query.types).filter((code) => BALANCE_LEAVE_CODES.includes(code)),
+      );
+      if (wanted.size) {
+        selectedTypes = BALANCE_LEAVE_TYPES.filter((item) => wanted.has(item.code));
+      }
+    }
+    const selectedCodes = selectedTypes.map((item) => item.code);
+
     const [leaveRows, takenAgg] = await Promise.all([
       LeaveRequest.find({
         company: companyId,
         employee: { $in: staffIds },
-        type: 'V',
+        type: { $in: selectedCodes },
         status: { $in: [...OPEN_LEAVE_STATUSES, 'approved'] },
-      }).select('employee status dayCount days startDate endDate'),
+      }).select('employee type status dayCount days startDate endDate'),
       Attendance.aggregate([
-        { $match: { employee: { $in: staffIds }, code: 'V' } },
-        { $group: { _id: '$employee', count: { $sum: 1 } } },
+        {
+          $match: {
+            employee: { $in: staffIds },
+            code: { $in: selectedCodes },
+            date: { $lte: asOf },
+          },
+        },
+        { $group: { _id: { employee: '$employee', code: '$code' }, count: { $sum: 1 } } },
       ]),
     ]);
 
-    const takenByEmployee = new Map(takenAgg.map((row) => [String(row._id), row.count]));
-    const pendingByEmployee = new Map();
-    const upcomingByEmployee = new Map();
-    const approvedDaysByEmployee = new Map();
+    const takenByEmployeeCode = new Map();
+    for (const row of takenAgg) {
+      const key = `${String(row._id.employee)}:${row._id.code}`;
+      takenByEmployeeCode.set(key, row.count);
+    }
+
+    const pendingByEmployeeCode = new Map();
+    const upcomingByEmployeeCode = new Map();
 
     for (const request of leaveRows) {
-      const key = String(request.employee);
+      const type = request.type;
+      const key = `${String(request.employee)}:${type}`;
       const days = dayCountOf(request);
       if (OPEN_LEAVE_STATUSES.includes(request.status)) {
-        pendingByEmployee.set(key, (pendingByEmployee.get(key) || 0) + days);
+        pendingByEmployeeCode.set(key, (pendingByEmployeeCode.get(key) || 0) + days);
       }
       if (request.status === 'approved') {
-        approvedDaysByEmployee.set(key, (approvedDaysByEmployee.get(key) || 0) + days);
-        const upcoming = upcomingApprovedDays(request, today);
+        const upcoming = upcomingApprovedDays(request, asOf);
         if (upcoming) {
-          upcomingByEmployee.set(key, (upcomingByEmployee.get(key) || 0) + upcoming);
+          upcomingByEmployeeCode.set(key, (upcomingByEmployeeCode.get(key) || 0) + upcoming);
         }
       }
     }
 
+    function leaveCell(employeeId, code, entitlement) {
+      const key = `${employeeId}:${code}`;
+      const taken = takenByEmployeeCode.get(key) || 0;
+      const pending = pendingByEmployeeCode.get(key) || 0;
+      // A: remaining ignores future approved bookings; B: subtracts approved leave after asOf
+      const upcoming = kind === 'balance-approved'
+        ? (upcomingByEmployeeCode.get(key) || 0)
+        : 0;
+      if (entitlement == null) {
+        const used = taken + pending;
+        return { remaining: null, entitlement: null, used, display: String(used) };
+      }
+      const remaining = entitlement - taken - pending - upcoming;
+      return {
+        remaining,
+        entitlement,
+        used: taken,
+        // remaining / entitlement (e.g. 13/14)
+        display: `${remaining}/${entitlement}`,
+      };
+    }
+
+    const leaveTypes = selectedTypes.map((item) => ({ code: item.code, label: item.label }));
+
     const rows = staff.map((user) => {
       const key = String(user._id);
       const entitlements = entitlementsFor(user, company);
-      const entitlement = entitlements.annualEntitlement || 0;
-      const band = entitlements.annualBand || 'under5';
-      const taken = takenByEmployee.get(key) || 0;
-      const pending = pendingByEmployee.get(key) || 0;
-      const approvedUpcoming = upcomingByEmployee.get(key) || 0;
-      const approvedVacationDays = approvedDaysByEmployee.get(key) || 0;
-      const remaining = entitlement - taken - pending - approvedUpcoming;
-      const dailyCost = dailyRateOf(user);
       const person = publicEmployee(user, access.includeFinancial);
+      const leaves = {};
+      for (const item of selectedTypes) {
+        const entitlement = item.entitlementKey
+          ? Number(entitlements[item.entitlementKey] || 0)
+          : null;
+        if (item.entitlementKey && entitlement <= 0) {
+          leaves[item.code] = '—';
+          continue;
+        }
+        leaves[item.code] = leaveCell(key, item.code, entitlement).display;
+      }
 
-      const base = {
+      return {
         id: key,
         employeeName: person.name,
         employeeId: person.id,
-        department: person.department,
-        entitlement,
-        entitlementBand: band === 'from5' ? 21 : 14,
-        annualBand: band,
-        leaveAccumulated: entitlement,
-        remainingBalance: remaining,
+        leaves,
       };
-
-      if (kind === 'balance-approved') {
-        Object.assign(base, {
-          approvedVacationDays,
-          pendingVacationDays: pending,
-        });
-      } else {
-        Object.assign(base, {
-          leaveTaken: taken,
-          approvedUpcomingLeave: approvedUpcoming,
-          pendingLeaveRequests: pending,
-        });
-      }
-
-      if (access.includeFinancial) {
-        base.financialValue = leaveFinancialValue(Math.max(0, remaining), dailyCost);
-        base.dailyLeaveCost = dailyCost;
-        base.rateBasis = 'dailyLeaveCost';
-      }
-
-      return base;
     });
 
     return res.json({
       ...emptyPayload,
-      financialPolicy: access.includeFinancial ? financialPolicyMeta(policyOf(company)) : null,
+      range: {
+        ...emptyPayload.range,
+        asOf,
+        label: `As of ${asOf}`,
+      },
+      leaveTypes,
       rows,
       rowCount: rows.length,
     });
@@ -731,12 +1267,28 @@ router.get('/vacations', asyncHandler(async (req, res) => {
 
   if (kind === 'pending') {
     requestFilter.status = { $in: OPEN_LEAVE_STATUSES };
-  } else if (kind === 'approved' || kind === 'current') {
+    // Overlap selected range (Today = leave covering today only)
+    requestFilter.startDate = { $lte: range.end };
+    requestFilter.endDate = { $gte: range.start };
+  } else if (kind === 'approved') {
+    requestFilter.status = 'approved';
+    requestFilter.startDate = { $lte: range.end };
+    requestFilter.endDate = { $gte: range.start };
+  } else if (kind === 'current') {
+    // Snapshot: approved leave covering as-of day (date filter applied after fetch)
     requestFilter.status = 'approved';
   } else if (kind === 'taken') {
     // Any request overlapping the period (show status column)
     requestFilter.startDate = { $lte: range.end };
     requestFilter.endDate = { $gte: range.start };
+  }
+
+  if (req.query.types != null && String(req.query.types).trim() !== '') {
+    const leaveTypeFilter = parseTypeList(req.query.types)
+      .filter((code) => Object.prototype.hasOwnProperty.call(LEAVE_TYPE_LABELS, code));
+    if (leaveTypeFilter.length) {
+      requestFilter.type = { $in: leaveTypeFilter };
+    }
   }
 
   let requests = await LeaveRequest.find(requestFilter)
@@ -749,7 +1301,7 @@ router.get('/vacations', asyncHandler(async (req, res) => {
     })
     .sort({ startDate: -1, createdAt: -1 });
 
-  if (kind === 'approved') {
+  if (kind === 'approved' || kind === 'pending') {
     requests = requests.filter((request) => rangesOverlap(
       request.startDate,
       request.endDate,
@@ -759,10 +1311,41 @@ router.get('/vacations', asyncHandler(async (req, res) => {
   }
 
   if (kind === 'current') {
-    requests = requests.filter((request) => request.startDate <= today && request.endDate >= today);
+    const asOf = range.asOf || range.end || today;
+    requests = requests.filter((request) => request.startDate <= asOf && request.endDate >= asOf);
   }
 
   const staffById = new Map(staff.map((user) => [String(user._id), user]));
+
+  // Per-employee annual leave balances for C–F cells (not approved/pending status).
+  const [balanceLeaveRows, balanceTakenAgg] = await Promise.all([
+    LeaveRequest.find({
+      company: companyId,
+      employee: { $in: staffIds },
+      type: 'V',
+      status: { $in: [...OPEN_LEAVE_STATUSES, 'approved'] },
+    }).select('employee status dayCount days startDate endDate'),
+    Attendance.aggregate([
+      { $match: { employee: { $in: staffIds }, code: 'V' } },
+      { $group: { _id: '$employee', count: { $sum: 1 } } },
+    ]),
+  ]);
+  const takenByEmployee = new Map(balanceTakenAgg.map((row) => [String(row._id), row.count]));
+  const pendingByEmployee = new Map();
+  const upcomingByEmployee = new Map();
+  for (const request of balanceLeaveRows) {
+    const key = String(request.employee);
+    const days = dayCountOf(request);
+    if (OPEN_LEAVE_STATUSES.includes(request.status)) {
+      pendingByEmployee.set(key, (pendingByEmployee.get(key) || 0) + days);
+    }
+    if (request.status === 'approved') {
+      const upcoming = upcomingApprovedDays(request, today);
+      if (upcoming) {
+        upcomingByEmployee.set(key, (upcomingByEmployee.get(key) || 0) + upcoming);
+      }
+    }
+  }
 
   const rows = requests.map((request) => {
     const employeeDoc = request.employee?._id
@@ -776,6 +1359,13 @@ router.get('/vacations', asyncHandler(async (req, res) => {
         department: null,
       };
     const days = dayCountOf(request);
+    const balanceUser = staffById.get(String(person.id)) || employeeDoc;
+    const entitlements = balanceUser ? entitlementsFor(balanceUser, company) : { annualEntitlement: 0 };
+    const entitlement = entitlements.annualEntitlement || 0;
+    const taken = takenByEmployee.get(String(person.id)) || 0;
+    const pending = pendingByEmployee.get(String(person.id)) || 0;
+    const approvedUpcoming = upcomingByEmployee.get(String(person.id)) || 0;
+    const remainingBalance = entitlement - taken - pending - approvedUpcoming;
     const row = {
       id: String(request._id),
       employeeName: person.name,
@@ -787,8 +1377,9 @@ router.get('/vacations', asyncHandler(async (req, res) => {
       endDate: request.endDate,
       returnDate: request.endDate,
       dayCount: days,
-      status: request.status,
-      statusLabel: leaveStatusLabel(request.status),
+      entitlement,
+      leaveTaken: taken,
+      remainingBalance,
       submittedAt: request.createdAt || null,
     };
     if (access.includeFinancial) {

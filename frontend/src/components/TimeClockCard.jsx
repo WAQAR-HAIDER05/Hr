@@ -76,10 +76,13 @@ export function TimeClockCard({ onChanged }) {
 
   const open = today?.open
   const elapsed = open ? now - new Date(open.clockIn).getTime() : 0
+  const openFromPriorDay = open && today?.date && open.date && open.date !== today.date
   const status = loading
     ? 'Checking today’s punches…'
     : open
-      ? `Clocked in since ${formatTime(open.clockIn)}`
+      ? openFromPriorDay
+        ? `Still clocked in from ${open.date} · since ${formatTime(open.clockIn)}`
+        : `Clocked in since ${formatTime(open.clockIn)}`
       : today?.hours > 0
         ? `Done for today · ${today.hours}h`
         : 'Not clocked in'

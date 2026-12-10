@@ -17,6 +17,18 @@ const KIND_TONE = {
   finance: 'success',
 }
 
+/** Org hierarchy for assign-role dropdown — employee always last. */
+const KIND_RANK = {
+  finance: 0,
+  hr: 1,
+  hod: 2,
+  employee: 9,
+}
+
+function kindRank(kind) {
+  return Object.prototype.hasOwnProperty.call(KIND_RANK, kind) ? KIND_RANK[kind] : 5
+}
+
 const emptyProfile = { name: '', email: '', password: '', jobTitle: '', gender: '', hireDate: null }
 
 const GENDER_OPTIONS = [
@@ -98,19 +110,26 @@ export default function UsersPage() {
   )
 
   function roleOptionsFor(userId) {
-    return roles.map((role) => {
-      if (role.unique === 'company' && occupied[role.kind] && occupied[role.kind] !== userId) {
+    return [...roles]
+      .sort((a, b) => {
+        const rankA = kindRank(a.kind)
+        const rankB = kindRank(b.kind)
+        if (rankA !== rankB) return rankA - rankB
+        return String(a.name).localeCompare(String(b.name))
+      })
+      .map((role) => {
+        if (role.unique === 'company' && occupied[role.kind] && occupied[role.kind] !== userId) {
+          return {
+            value: role.id,
+            label: `${role.name} (already assigned)`,
+            disabled: true,
+          }
+        }
         return {
           value: role.id,
-          label: `${role.name} (already assigned)`,
-          disabled: true,
+          label: role.name,
         }
-      }
-      return {
-        value: role.id,
-        label: role.name,
-      }
-    })
+      })
   }
 
   function draftRole(userId) {

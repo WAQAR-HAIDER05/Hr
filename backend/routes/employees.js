@@ -1,16 +1,22 @@
 /**
  * Company Team API — register and edit employees.
- * New accounts are always role=employee; promote them on User management.
- * Leave approvers are an ordered list of any staff (Manager, HOD, HR, …).
+ * Optional roleId on create/edit (defaults to Employee). Leave approvers are an ordered list.
  */
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const mongoose = require('mongoose');
 const Department = require('../models/Department');
+const Role = require('../models/Role');
 const User = require('../models/User');
 const { asyncHandler, companyIdOf, requireAuth, requireRole } = require('../middleware/auth');
 const { publicUser, validatePerson, validatePersonUpdate } = require('../utils/validators');
-const { defaultEmployeeRole } = require('../utils/companyRoles');
+const {
+  KIND_META,
+  defaultEmployeeRole,
+  ensureCompanyRoles,
+  publicRole,
+  sortByKindHierarchy,
+} = require('../utils/companyRoles');
 const {
   assertLeaveApprovalChain,
   hasConfiguredChain,
@@ -21,8 +27,10 @@ const {
 
 const router = express.Router();
 
-// Team page lists day-to-day staff; role changes live on User management
 const TEAM_ROLES = ['employee', 'hod', 'hr', 'finance'];
+const COMPANY_UNIQUE_KINDS = KIND_META
+  .filter((item) => item.unique === 'company')
+  .map((item) => item.value);
 
 router.use(requireAuth, requireRole('company'));
 
@@ -73,15 +81,79 @@ function chainBodyOf(req) {
   return null;
 }
 
+/** Resolve roleId for create/edit; defaults to Employee. Enforces unique HR/Finance and HOD dept. */
+async function resolveStaffRole(companyId, roleIdRaw, department, { excludeUserId = null } = {}) {
+  await ensureCompanyRoles(companyId);
+
+  let customRole = null;
+  const roleId = String(roleIdRaw ?? '').trim();
+  if (roleId) {
+    if (!mongoose.isValidObjectId(roleId)) {
+      return { error: 'Choose a role from the list' };
+    }
+    customRole = await Role.findOne({ _id: roleId, company: companyId, active: true });
+    if (!customRole) return { error: 'Choose a role from the list' };
+  } else {
+    customRole = await defaultEmployeeRole(companyId);
+  }
+  if (!customRole) return { error: 'No roles available. Create one under Roles first.' };
+
+  const kind = customRole.kind;
+  const kindMeta = KIND_META.find((item) => item.value === kind);
+  if (kindMeta?.requiresDepartment && !department) {
+    return { error: 'Assign a department for this role' };
+  }
+
+  if (COMPANY_UNIQUE_KINDS.includes(kind)) {
+    const query = { company: companyId, role: kind };
+    if (excludeUserId) query._id = { $ne: excludeUserId };
+    const existing = await User.findOne(query).select('name');
+    if (existing) {
+      return { error: `${customRole.name} is already filled by ${existing.name}. Demote them first.` };
+    }
+  }
+
+  return { customRole, kind };
+}
+
+async function syncDepartmentHead(companyId, userId, kind, department) {
+  await Department.updateMany(
+    { company: companyId, head: userId },
+    { $set: { head: null } },
+  );
+  if (kind === 'hod' && department) {
+    const previousHeadId = department.head ? String(department.head) : null;
+    if (previousHeadId && previousHeadId !== String(userId)) {
+      const previous = await User.findOne({
+        _id: previousHeadId,
+        company: companyId,
+        role: 'hod',
+      });
+      if (previous) {
+        const employeeRole = await defaultEmployeeRole(companyId);
+        previous.role = 'employee';
+        previous.customRole = employeeRole ? employeeRole._id : null;
+        await previous.save();
+      }
+    }
+    department.head = userId;
+    await department.save();
+  }
+}
+
 router.get('/', asyncHandler(async (req, res) => {
   const companyId = requireCompany(req, res);
   if (!companyId) return undefined;
+
+  await ensureCompanyRoles(companyId);
 
   // Include promoted staff so Team edit stays available after role changes
   const employees = await User.find({ company: companyId, role: { $in: TEAM_ROLES } })
     .populate('department', 'name')
     .populate('customRole', 'name kind active')
     .sort({ name: 1 });
+
+  const roles = (await Role.find({ company: companyId, active: true })).sort(sortByKindHierarchy);
 
   const catalog = await resolveLeaveApprovers({}, companyId);
   const enriched = [];
@@ -92,6 +164,7 @@ router.get('/', asyncHandler(async (req, res) => {
   res.json({
     success: true,
     employees: enriched,
+    roles: roles.map(publicRole),
     leaveApproverCandidates: publicApproverCandidates(catalog),
   });
 }));
@@ -131,14 +204,19 @@ router.post('/', asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, message: approvers.error });
   }
 
+  const roleResolved = await resolveStaffRole(companyId, req.body.roleId, department);
+  if (roleResolved.error) {
+    return res.status(400).json({ success: false, message: roleResolved.error });
+  }
+  const { customRole, kind } = roleResolved;
+
   const passwordHash = await bcrypt.hash(person.value.password, 10);
-  const employeeRole = await defaultEmployeeRole(companyId);
   const employee = await User.create({
     name: person.value.name,
     email: person.value.email,
     passwordHash,
-    role: 'employee',
-    customRole: employeeRole ? employeeRole._id : null,
+    role: kind,
+    customRole: customRole._id,
     company: companyId,
     department: department ? department._id : null,
     jobTitle: person.value.jobTitle,
@@ -149,7 +227,9 @@ router.post('/', asyncHandler(async (req, res) => {
     leaveApprovers: { hod: null, hr: null, finance: null },
   });
   if (department) employee.department = department;
-  if (employeeRole) employee.customRole = employeeRole;
+  employee.customRole = customRole;
+
+  await syncDepartmentHead(companyId, employee._id, kind, department);
 
   return res.status(201).json({
     success: true,
@@ -193,10 +273,16 @@ router.patch('/:id', asyncHandler(async (req, res) => {
   if (resolved.error) return undefined;
   const { department } = resolved;
 
-  // HOD must keep a department so leave queues still route
-  if (employee.role === 'hod' && !department) {
-    return res.status(400).json({ success: false, message: 'HOD must stay assigned to a department' });
+  const roleIdIncoming = Object.prototype.hasOwnProperty.call(req.body, 'roleId')
+    ? req.body.roleId
+    : (employee.customRole?._id || employee.customRole || null);
+  const roleResolved = await resolveStaffRole(companyId, roleIdIncoming, department, {
+    excludeUserId: employee._id,
+  });
+  if (roleResolved.error) {
+    return res.status(400).json({ success: false, message: roleResolved.error });
   }
+  const { customRole, kind } = roleResolved;
 
   if (person.value.email !== employee.email) {
     const taken = await User.findOne({
@@ -230,22 +316,14 @@ router.patch('/:id', asyncHandler(async (req, res) => {
   employee.hireDate = person.value.hireDate;
   employee.dailyLeaveCost = person.value.dailyLeaveCost;
   employee.department = department ? department._id : null;
+  employee.role = kind;
+  employee.customRole = customRole._id;
   if (person.value.password) {
     employee.passwordHash = await bcrypt.hash(person.value.password, 10);
   }
   await employee.save();
 
-  // Keep Department.head in sync when HOD moves departments
-  if (employee.role === 'hod') {
-    await Department.updateMany(
-      { company: companyId, head: employee._id },
-      { $set: { head: null } },
-    );
-    if (department) {
-      department.head = employee._id;
-      await department.save();
-    }
-  }
+  await syncDepartmentHead(companyId, employee._id, kind, department);
 
   const refreshed = await User.findById(employee._id)
     .populate('department', 'name')

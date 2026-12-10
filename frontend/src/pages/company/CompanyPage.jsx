@@ -10,10 +10,23 @@ const emptyForm = {
   password: '',
   jobTitle: '',
   departmentId: '',
+  roleId: '',
   gender: '',
   hireDate: null,
   dailyLeaveCost: '0',
   leaveApprovalChain: [],
+}
+
+/** Org hierarchy for role dropdown — employee always last. */
+const ROLE_KIND_RANK = {
+  finance: 0,
+  hr: 1,
+  hod: 2,
+  employee: 9,
+}
+
+function roleKindRank(kind) {
+  return Object.prototype.hasOwnProperty.call(ROLE_KIND_RANK, kind) ? ROLE_KIND_RANK[kind] : 5
 }
 
 const MAX_APPROVERS = 8
@@ -36,11 +49,12 @@ function approverLabel(person) {
   return roleBit ? `${person.name} (${roleBit})` : person.name
 }
 
+/** Org hierarchy for leave-approver picker — employee always last. */
 const APPROVER_ROLE_RANK = {
   finance: 0,
   hr: 1,
   hod: 2,
-  employee: 3,
+  employee: 9,
 }
 
 function displayRole(employee) {
@@ -57,6 +71,7 @@ const ROLE_TONE = {
 export default function CompanyPage() {
   const [employees, setEmployees] = useState([])
   const [departments, setDepartments] = useState([])
+  const [roles, setRoles] = useState([])
   const [approverCandidates, setApproverCandidates] = useState([])
   const [form, setForm] = useState(emptyForm)
   const [editingEmployeeId, setEditingEmployeeId] = useState('')
@@ -74,10 +89,68 @@ export default function CompanyPage() {
   const [savingDepartment, setSavingDepartment] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
+  function defaultEmployeeRoleId(list) {
+    const items = list || []
+    const employeeRole = items.find((role) => role.kind === 'employee')
+    return employeeRole?.id || items[items.length - 1]?.id || ''
+  }
+
+  function blankForm(roleList = roles) {
+    return { ...emptyForm, roleId: defaultEmployeeRoleId(roleList) }
+  }
+
   function applyEmployeesPayload(data) {
+    const nextRoles = Array.isArray(data.roles) ? data.roles : []
     setEmployees(data.employees || [])
+    setRoles(nextRoles)
     setApproverCandidates(Array.isArray(data.leaveApproverCandidates) ? data.leaveApproverCandidates : [])
   }
+
+  useEffect(() => {
+    if (editingEmployeeId || form.roleId || roles.length === 0) return undefined
+    setForm((current) => ({ ...current, roleId: defaultEmployeeRoleId(roles) }))
+    return undefined
+  }, [roles, editingEmployeeId, form.roleId])
+
+  const roleOptions = useMemo(
+    () => [...roles]
+      .sort((a, b) => {
+        const rankA = roleKindRank(a.kind)
+        const rankB = roleKindRank(b.kind)
+        if (rankA !== rankB) return rankA - rankB
+        return String(a.name).localeCompare(String(b.name))
+      })
+      .map((role) => ({ value: role.id, label: role.name })),
+    [roles],
+  )
+
+  const selectedRole = useMemo(
+    () => roles.find((role) => role.id === form.roleId) || null,
+    [roles, form.roleId],
+  )
+
+  /** Table order: Finance → HR → HOD → other roles → Employee last. */
+  const employeesByHierarchy = useMemo(() => {
+    function roleSortParts(person) {
+      const kind = person.customRole?.kind || person.role
+      const label = displayRole(person)
+      const bareEmployee = kind === 'employee' && /^employee$/i.test(String(label).trim())
+      return {
+        kindRank: roleKindRank(kind),
+        labelRank: bareEmployee ? 1 : 0,
+        label: String(label || ''),
+        name: String(person.name || ''),
+      }
+    }
+    return [...employees].sort((a, b) => {
+      const left = roleSortParts(a)
+      const right = roleSortParts(b)
+      if (left.kindRank !== right.kindRank) return left.kindRank - right.kindRank
+      if (left.labelRank !== right.labelRank) return left.labelRank - right.labelRank
+      if (left.label !== right.label) return left.label.localeCompare(right.label)
+      return left.name.localeCompare(right.name)
+    })
+  }, [employees])
 
   async function loadEmployees() {
     const data = await api('/api/employees')
@@ -193,8 +266,12 @@ export default function CompanyPage() {
     return [...byId.values()]
       .filter((person) => !editingEmployeeId || person.id !== editingEmployeeId)
       .sort((a, b) => {
-        const rankA = APPROVER_ROLE_RANK[a.role] ?? 9
-        const rankB = APPROVER_ROLE_RANK[b.role] ?? 9
+        const rankA = Object.prototype.hasOwnProperty.call(APPROVER_ROLE_RANK, a.role)
+          ? APPROVER_ROLE_RANK[a.role]
+          : 5
+        const rankB = Object.prototype.hasOwnProperty.call(APPROVER_ROLE_RANK, b.role)
+          ? APPROVER_ROLE_RANK[b.role]
+          : 5
         if (rankA !== rankB) return rankA - rankB
         return String(a.name).localeCompare(String(b.name))
       })
@@ -217,6 +294,7 @@ export default function CompanyPage() {
       password: '',
       jobTitle: employee.jobTitle || '',
       departmentId: employee.department?.id || '',
+      roleId: employee.customRole?.id || defaultEmployeeRoleId(roles),
       gender: employee.gender || '',
       hireDate: employee.hireDate ? parseISODate(employee.hireDate) : null,
       dailyLeaveCost: String(employee.dailyLeaveCost ?? 0),
@@ -228,7 +306,7 @@ export default function CompanyPage() {
 
   function cancelEditEmployee() {
     setEditingEmployeeId('')
-    setForm(emptyForm)
+    setForm(blankForm())
     setError('')
     setNotice('')
   }
@@ -244,6 +322,14 @@ export default function CompanyPage() {
       setError('Add at least one leave approver.')
       return
     }
+    if (!form.roleId) {
+      setError('Choose a role from the list.')
+      return
+    }
+    if (selectedRole?.requiresDepartment && !form.departmentId) {
+      setError('Assign a department for this role.')
+      return
+    }
 
     setSaving(true)
     try {
@@ -253,6 +339,7 @@ export default function CompanyPage() {
         password: form.password,
         jobTitle: form.jobTitle,
         departmentId: form.departmentId,
+        roleId: form.roleId,
         gender: form.gender,
         hireDate: form.hireDate ? toISODate(form.hireDate) : null,
         dailyLeaveCost: Number(form.dailyLeaveCost) || 0,
@@ -273,7 +360,7 @@ export default function CompanyPage() {
           method: 'POST',
           body,
         })
-        setForm(emptyForm)
+        setForm(blankForm())
         setNotice('Employee registered. They can sign in and view their attendance.')
       }
       await loadEmployees()
@@ -382,10 +469,20 @@ export default function CompanyPage() {
                 <Input label="Full name" required value={form.name} onChange={update('name')} />
                 <Input label="Job title" value={form.jobTitle} onChange={update('jobTitle')} />
                 <Select
+                  label="Role"
+                  required
+                  value={form.roleId}
+                  onChange={(value) => setForm((current) => ({ ...current, roleId: value }))}
+                  placeholder={roles.length ? 'Choose role' : 'Create roles first'}
+                  options={roleOptions}
+                  hint="Ordered by hierarchy · Employee is last"
+                />
+                <Select
                   label="Department"
+                  required={Boolean(selectedRole?.requiresDepartment)}
                   value={form.departmentId}
                   onChange={(value) => setForm((current) => ({ ...current, departmentId: value }))}
-                  placeholder="No department"
+                  placeholder={selectedRole?.requiresDepartment ? 'Required for this role' : 'No department'}
                   options={departments.map((department) => ({ value: department.id, label: department.name }))}
                 />
                 <Select
@@ -542,7 +639,7 @@ export default function CompanyPage() {
           caption="Employees"
           sortable
           rowKey="id"
-          rows={employees}
+          rows={employeesByHierarchy}
           empty={loadingPeople ? <p className="px-6 py-10 text-sm text-muted">Loading employees…</p> : undefined}
           columns={[
             { key: 'name', header: 'Name', sortable: true },
@@ -551,6 +648,12 @@ export default function CompanyPage() {
               key: 'role',
               header: 'Role',
               sortable: true,
+              sortValue: (row) => {
+                const kind = row.customRole?.kind || row.role
+                const label = displayRole(row)
+                const bareEmployee = kind === 'employee' && /^employee$/i.test(String(label).trim())
+                return `${String(roleKindRank(kind)).padStart(2, '0')}-${bareEmployee ? 1 : 0}-${label}`
+              },
               render: (value, row) => (
                 <Badge tone={ROLE_TONE[value] || 'neutral'}>
                   {displayRole(row)}

@@ -19,8 +19,11 @@ export function Table({
   empty,
   className,
   rowClassName,
+  /** `sheet` = Excel-like grid cells with full borders */
+  variant = 'default',
 }) {
   const [sort, setSort] = useState(null)
+  const sheet = variant === 'sheet'
 
   const sortedRows = useMemo(() => {
     if (!sortable || !sort) return rows
@@ -44,10 +47,16 @@ export function Table({
   }
 
   return (
-    <div className={cn('overflow-x-auto rounded-xl border border-border bg-background', className)}>
+    <div
+      className={cn(
+        'overflow-x-auto bg-background',
+        sheet ? 'rounded-md border border-[#c5c9d0] shadow-xs' : 'rounded-xl border border-border',
+        className,
+      )}
+    >
       <table className="w-full min-w-[40rem] border-collapse text-left text-sm">
         {caption ? <caption className="sr-only">{caption}</caption> : null}
-        <thead className="bg-surface text-xs tracking-wide text-muted uppercase">
+        <thead className={cn(sheet ? 'bg-[#f3f4f6] text-xs font-semibold text-foreground' : 'bg-surface text-xs tracking-wide text-muted uppercase')}>
           <tr>
             {columns.map((column) => {
               const canSort = sortable && column.sortable !== false
@@ -57,12 +66,22 @@ export function Table({
                   key={column.key}
                   scope="col"
                   aria-sort={active ? (sort.direction === 'asc' ? 'ascending' : 'descending') : canSort ? 'none' : undefined}
-                  className={cn('px-4 py-3 font-medium', column.align === 'right' && 'text-right')}
+                  className={cn(
+                    'font-medium',
+                    sheet
+                      ? 'border border-[#c5c9d0] px-3 py-2.5'
+                      : 'border-b border-border px-4 py-3',
+                    column.align === 'right' && 'text-right',
+                    column.widthClass,
+                  )}
                 >
                   {canSort ? (
                     <button
                       type="button"
-                      className="inline-flex items-center gap-1.5 uppercase hover:text-foreground"
+                      className={cn(
+                        'inline-flex items-center gap-1.5 hover:text-foreground',
+                        !sheet && 'uppercase',
+                      )}
                       onClick={() => toggleSort(column.key)}
                     >
                       {column.header}
@@ -87,27 +106,39 @@ export function Table({
         <tbody>
           {sortedRows.length === 0 ? (
             <tr>
-              <td colSpan={columns.length}>
+              <td
+                colSpan={columns.length}
+                className={sheet ? 'border border-[#c5c9d0]' : undefined}
+              >
                 {empty ?? <EmptyState title="No records" description="Try another filter or add a record." />}
               </td>
             </tr>
           ) : (
-            sortedRows.map((row) => {
+            sortedRows.map((row, rowIndex) => {
               const extraRowClass = typeof rowClassName === 'function' ? rowClassName(row) : rowClassName
               return (
                 <tr
                   key={row[rowKey]}
                   className={cn(
-                    'border-t border-border',
-                    extraRowClass || 'text-foreground hover:bg-surface/80',
+                    !sheet && 'border-t border-border',
+                    extraRowClass || (sheet
+                      ? 'bg-background text-foreground odd:bg-white even:bg-[#fafbfc] hover:bg-[#eef5ff]'
+                      : 'text-foreground hover:bg-surface/80'),
                   )}
                 >
                   {columns.map((column) => (
                     <td
                       key={column.key}
-                      className={cn('px-4 py-3', column.align === 'right' && 'text-right')}
+                      className={cn(
+                        'align-middle',
+                        sheet
+                          ? 'border border-[#c5c9d0] px-3 py-2'
+                          : 'border-t border-border px-4 py-3',
+                        column.align === 'right' && 'text-right',
+                        column.widthClass,
+                      )}
                     >
-                      {column.render ? column.render(row[column.key], row) : row[column.key]}
+                      {column.render ? column.render(row[column.key], row, rowIndex) : row[column.key]}
                     </td>
                   ))}
                 </tr>

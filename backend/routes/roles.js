@@ -13,6 +13,7 @@ const {
   ensureCompanyRoles,
   inferKindFromName,
   publicRole,
+  sortByKindHierarchy,
 } = require('../utils/companyRoles');
 
 const router = express.Router();
@@ -44,7 +45,7 @@ router.get('/', asyncHandler(async (req, res) => {
   await ensureCompanyRoles(companyId);
   await backfillUserCustomRoles(companyId);
 
-  const roles = await Role.find({ company: companyId }).sort({ name: 1 });
+  const roles = (await Role.find({ company: companyId })).sort(sortByKindHierarchy);
   const counts = await User.aggregate([
     { $match: { company: companyId, customRole: { $ne: null } } },
     { $group: { _id: '$customRole', count: { $sum: 1 } } },

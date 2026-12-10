@@ -14,6 +14,7 @@ const {
   backfillUserCustomRoles,
   ensureCompanyRoles,
   publicRole,
+  sortByKindHierarchy,
 } = require('../utils/companyRoles');
 const {
   reportsGrantedByRole,
@@ -84,7 +85,8 @@ router.get('/', asyncHandler(async (req, res) => {
     .sort({ name: 1 });
 
   const departments = await Department.find({ company: companyId }).sort({ name: 1 });
-  const roles = await Role.find({ company: companyId, active: true }).sort({ kind: 1, name: 1 });
+  const roles = (await Role.find({ company: companyId, active: true }))
+    .sort(sortByKindHierarchy);
 
   const headByDepartment = new Map(
     departments

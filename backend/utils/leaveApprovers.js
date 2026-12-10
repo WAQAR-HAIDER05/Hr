@@ -5,6 +5,7 @@
  */
 const mongoose = require('mongoose');
 const User = require('../models/User');
+const { sortByKindHierarchy } = require('./companyRoles');
 
 const LEGACY_STAGES = ['hod', 'hr', 'finance'];
 const STAFF_ROLES = ['employee', 'hod', 'hr', 'finance'];
@@ -140,13 +141,7 @@ function publicApproverCandidates(resolved) {
   return (resolved.candidates || [])
     .map(publicApproverPerson)
     .filter(Boolean)
-    .sort((a, b) => {
-      const rank = { finance: 0, hr: 1, hod: 2, employee: 3 };
-      const rankA = rank[a.role] ?? 9;
-      const rankB = rank[b.role] ?? 9;
-      if (rankA !== rankB) return rankA - rankB;
-      return String(a.name).localeCompare(String(b.name));
-    });
+    .sort(sortByKindHierarchy);
 }
 
 /** Validate ordered chain: at least one, all company staff. */

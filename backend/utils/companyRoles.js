@@ -33,6 +33,26 @@ const KIND_META = [
   },
 ];
 
+/** Org hierarchy for lists/dropdowns — employee always last. */
+const KIND_RANK = {
+  finance: 0,
+  hr: 1,
+  hod: 2,
+  employee: 9,
+};
+
+function kindRank(kind) {
+  if (Object.prototype.hasOwnProperty.call(KIND_RANK, kind)) return KIND_RANK[kind];
+  return 5;
+}
+
+function sortByKindHierarchy(a, b, nameOf = (item) => item?.name || '') {
+  const rankA = kindRank(a?.kind || a?.role);
+  const rankB = kindRank(b?.kind || b?.role);
+  if (rankA !== rankB) return rankA - rankB;
+  return String(nameOf(a)).localeCompare(String(nameOf(b)));
+}
+
 /**
  * Infer leave/OT routing from the role name so admins never pick a "type".
  * e.g. "HOD" → hod, "HR manager" → hr, "Manager" → employee
@@ -114,6 +134,9 @@ async function backfillUserCustomRoles(companyId) {
 module.exports = {
   DEFAULT_ROLES,
   KIND_META,
+  KIND_RANK,
+  kindRank,
+  sortByKindHierarchy,
   inferKindFromName,
   publicRole,
   ensureCompanyRoles,
