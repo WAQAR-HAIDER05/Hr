@@ -331,9 +331,13 @@ function AttendanceSheetGrid({ rows, dates, dateLabels }) {
   }
 
   // Fixed sticky widths so date columns never bleed between Emp ID / Employee / Department.
+  // Inset shadows draw vertical cell borders (sticky bg otherwise covers collapse borders).
   const stickyEmpId = 'left-0 w-[7rem] min-w-[7rem] max-w-[7rem]'
   const stickyEmployee = 'left-[7rem] w-[11rem] min-w-[11rem] max-w-[11rem]'
   const stickyDepartment = 'left-[18rem] w-[9rem] min-w-[9rem] max-w-[9rem]'
+  const stickyCellBorder = 'border-y border-[#c5c9d0] shadow-[inset_-1px_0_0_#c5c9d0]'
+  const stickyDeptBorder =
+    'border-y border-[#c5c9d0] shadow-[inset_-1px_0_0_#c5c9d0,2px_0_4px_-2px_rgba(0,0,0,0.12)]'
 
   return (
     <div className="overflow-x-auto rounded-md border border-[#c5c9d0] bg-background shadow-xs">
@@ -343,8 +347,9 @@ function AttendanceSheetGrid({ rows, dates, dateLabels }) {
             <th
               rowSpan={2}
               className={cn(
-                'sticky z-[2] border border-[#c5c9d0] bg-[#f3f4f6] px-3 py-2 font-semibold whitespace-nowrap',
+                'sticky z-[2] bg-[#f3f4f6] px-3 py-2 font-semibold whitespace-nowrap',
                 stickyEmpId,
+                stickyCellBorder,
               )}
             >
               Emp ID
@@ -352,8 +357,9 @@ function AttendanceSheetGrid({ rows, dates, dateLabels }) {
             <th
               rowSpan={2}
               className={cn(
-                'sticky z-[2] border border-[#c5c9d0] bg-[#f3f4f6] px-3 py-2 font-semibold whitespace-nowrap',
+                'sticky z-[2] bg-[#f3f4f6] px-3 py-2 font-semibold whitespace-nowrap',
                 stickyEmployee,
+                stickyCellBorder,
               )}
             >
               Employee
@@ -361,8 +367,9 @@ function AttendanceSheetGrid({ rows, dates, dateLabels }) {
             <th
               rowSpan={2}
               className={cn(
-                'sticky z-[2] border border-[#c5c9d0] bg-[#f3f4f6] px-3 py-2 font-semibold whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(0,0,0,0.12)]',
+                'sticky z-[2] bg-[#f3f4f6] px-3 py-2 font-semibold whitespace-nowrap',
                 stickyDepartment,
+                stickyDeptBorder,
               )}
             >
               Department
@@ -400,8 +407,9 @@ function AttendanceSheetGrid({ rows, dates, dateLabels }) {
               <tr key={row.id} className={rowBg}>
                 <td
                   className={cn(
-                    'sticky z-[1] border border-[#c5c9d0] px-3 py-2 font-medium tabular-nums whitespace-nowrap',
+                    'sticky z-[1] px-3 py-2 font-medium tabular-nums whitespace-nowrap',
                     stickyEmpId,
+                    stickyCellBorder,
                     rowBg,
                   )}
                 >
@@ -409,8 +417,9 @@ function AttendanceSheetGrid({ rows, dates, dateLabels }) {
                 </td>
                 <td
                   className={cn(
-                    'sticky z-[1] border border-[#c5c9d0] px-3 py-2 font-medium whitespace-nowrap',
+                    'sticky z-[1] px-3 py-2 font-medium whitespace-nowrap',
                     stickyEmployee,
+                    stickyCellBorder,
                     rowBg,
                   )}
                 >
@@ -418,8 +427,9 @@ function AttendanceSheetGrid({ rows, dates, dateLabels }) {
                 </td>
                 <td
                   className={cn(
-                    'sticky z-[1] border border-[#c5c9d0] px-3 py-2 whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(0,0,0,0.12)]',
+                    'sticky z-[1] px-3 py-2 whitespace-nowrap',
                     stickyDepartment,
+                    stickyDeptBorder,
                     rowBg,
                   )}
                 >
@@ -430,7 +440,7 @@ function AttendanceSheetGrid({ rows, dates, dateLabels }) {
                   const hasPunchTimes = Boolean(cell.signIn || cell.signOut)
                   const isClockHours = cell.worked === '…'
                     || /^\d+:\d{2}$/.test(String(cell.worked || ''))
-                  // Leave / OFF / AB / P with no clock times → one merged day cell (not empty Sign In/Out)
+                  // Status badges (Ab / P / V / OFF) → one centered cell across Sign In/Out/Hours
                   const statusOnly = Boolean(cell.worked) && !hasPunchTimes && !isClockHours
 
                   if (statusOnly) {
@@ -450,15 +460,20 @@ function AttendanceSheetGrid({ rows, dates, dateLabels }) {
 
                   return (
                     <Fragment key={`${row.id}-${date}`}>
-                      <td className="border border-[#c5c9d0] px-2 py-1.5 text-right tabular-nums whitespace-nowrap">
+                      <td className="border border-[#c5c9d0] px-2 py-1.5 text-center tabular-nums whitespace-nowrap">
                         {cell.signIn || ''}
                       </td>
-                      <td className="border border-[#c5c9d0] px-2 py-1.5 text-right tabular-nums whitespace-nowrap">
+                      <td className="border border-[#c5c9d0] px-2 py-1.5 text-center tabular-nums whitespace-nowrap">
                         {cell.signOut || ''}
                       </td>
-                      <td className="border border-[#c5c9d0] px-2 py-1.5 text-right whitespace-nowrap">
+                      <td className="border border-[#c5c9d0] px-2 py-1.5 text-center whitespace-nowrap">
                         {cell.worked ? (
-                          <span className={cn('inline-flex rounded px-1.5 py-0.5 text-xs', sheetWorkedClass(cell.tone, cell.worked))}>
+                          <span
+                            className={cn(
+                              'inline-flex rounded px-1.5 py-0.5 text-sm font-medium tabular-nums',
+                              sheetWorkedClass(cell.tone, cell.worked),
+                            )}
+                          >
                             {cell.worked}
                           </span>
                         ) : null}
