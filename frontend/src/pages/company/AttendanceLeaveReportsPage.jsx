@@ -241,13 +241,13 @@ const REPORT_MODES = [
 const DEFAULT_VACATION_KINDS = [
   {
     value: 'balance',
-    label: 'A · Vacation balance up-to-date',
-    description: 'Current leave entitlement, used days and remaining balance for each employee as of the selected date (not a date-range transaction list).',
+    label: 'A · Vacation balance within period',
+    description: 'Leave entitlement, days used inside the selected start–end dates, and remaining balance for each employee (period usage, not a transaction list).',
   },
   {
     value: 'balance-approved',
     label: 'B · Balance with approved vacations',
-    description: 'Same as current balance, also subtracting approved upcoming leave that is booked after the as-of date.',
+    description: 'Current leave balances as of a single date, also subtracting approved upcoming leave booked after that date.',
   },
   {
     value: 'taken',
@@ -271,7 +271,9 @@ const DEFAULT_VACATION_KINDS = [
   },
 ]
 
-const LEAVE_VACATION_TYPE_CODES = new Set(['V', 'U', 'S', 'M', 'PF', 'E', 'OVL', 'PT'])
+const LEAVE_VACATION_TYPE_CODES = new Set([
+  'OW', 'OT', 'U', 'V', 'PH', 'PW', 'S', 'M', 'PF', 'W', 'OVL', 'E',
+])
 const REPORT_PAGE_SIZE = 10
 
 function employeeCodeFromList(employeeId, employees = []) {
@@ -526,8 +528,13 @@ export default function AttendanceLeaveReportsPage() {
   const [period, setPeriod] = useState('today')
   const [customFrom, setCustomFrom] = useState(null)
   const [customTo, setCustomTo] = useState(null)
-  /** Vacation & Leaves only: snapshot date for A/B/D */
+  /** Vacation & Leaves: A uses Start/End; B/D use As of Date */
   const [asOfDate, setAsOfDate] = useState(() => startOfDay(new Date()))
+  const [balanceFrom, setBalanceFrom] = useState(() => {
+    const today = startOfDay(new Date())
+    return new Date(today.getFullYear(), 0, 1)
+  })
+  const [balanceTo, setBalanceTo] = useState(() => startOfDay(new Date()))
   const [departmentIds, setDepartmentIds] = useState([])
   const [employeeIds, setEmployeeIds] = useState([])
   const [types, setTypes] = useState([])
@@ -672,13 +679,14 @@ export default function AttendanceLeaveReportsPage() {
   }, [vacationKindOptions, vacationKind])
 
   const isBalanceVacationKind = vacationKind === 'balance' || vacationKind === 'balance-approved'
-  /** Snapshot reports: current balances / currently on leave — As of Date only (Vacation & Leaves). */
+  /** A: balances using Start Date / End Date (usage within period). */
+  const isLeaveBalancePeriodKind = mode === 'leave' && vacationKind === 'balance'
+  /** B/D: current balances / currently on leave — As of Date only. */
   const isLeaveSnapshotKind = mode === 'leave' && (
-    vacationKind === 'balance'
-    || vacationKind === 'balance-approved'
+    vacationKind === 'balance-approved'
     || vacationKind === 'current'
   )
-  /** Activity reports: taken / approved / pending — From / To dates (Vacation & Leaves). */
+  /** Activity reports: taken / approved / pending — period presets. */
   const isLeaveActivityKind = mode === 'leave' && (
     vacationKind === 'taken'
     || vacationKind === 'approved'
@@ -701,12 +709,24 @@ export default function AttendanceLeaveReportsPage() {
 
   /**
    * Vacation & Leaves date params:
-   * - A/B/D snapshot → as_of (balances / currently on leave for that day)
-   * - C/E/F activity → period presets (Today = single calendar day overlap only)
+   * - A → custom Start/End (usage within period)
+   * - B/D → as_of
+   * - C/E/F → period presets
    */
   function leaveDateParams() {
     const params = new URLSearchParams()
     const today = startOfDay(new Date())
+    if (isLeaveBalancePeriodKind) {
+      const fromDate = balanceFrom || new Date(today.getFullYear(), 0, 1)
+      const toDate = balanceTo || today
+      const from = toISODate(fromDate)
+      const to = toISODate(toDate)
+      if (from > to) throw new Error('End date must be on or after the start date')
+      params.set('period', 'custom')
+      params.set('from', from)
+      params.set('to', to)
+      return params
+    }
     if (isLeaveSnapshotKind) {
       const iso = toISODate(asOfDate || today)
       params.set('period', 'as_of')
@@ -715,15 +735,17 @@ export default function AttendanceLeaveReportsPage() {
       params.set('to', iso)
       return params
     }
-    // Activity: use the same period resolver as attendance (Today / Yesterday / Week / Month / Custom)
     return periodParams()
   }
 
   function resetLeaveDateFiltersForKind(kind) {
-    if (kind === 'balance' || kind === 'balance-approved' || kind === 'current') {
-      setAsOfDate(startOfDay(new Date()))
+    const today = startOfDay(new Date())
+    if (kind === 'balance') {
+      setBalanceFrom(new Date(today.getFullYear(), 0, 1))
+      setBalanceTo(today)
+    } else if (kind === 'balance-approved' || kind === 'current') {
+      setAsOfDate(today)
     } else {
-      // Default activity reports to Today so results are date-accurate, not last-30-days
       setPeriod('today')
       setCustomFrom(null)
       setCustomTo(null)
@@ -732,12 +754,25 @@ export default function AttendanceLeaveReportsPage() {
 
   const leaveDateSummaryLabel = useMemo(() => {
     const today = startOfDay(new Date())
+    if (isLeaveBalancePeriodKind) {
+      const from = balanceFrom || new Date(today.getFullYear(), 0, 1)
+      const to = balanceTo || today
+      return `${formatDate(from)} – ${formatDate(to)}`
+    }
     if (isLeaveSnapshotKind) {
       return `As of ${formatDate(asOfDate || today)}`
     }
     if (isLeaveActivityKind) return periodDisplayLabel
     return periodDisplayLabel
-  }, [isLeaveSnapshotKind, isLeaveActivityKind, asOfDate, periodDisplayLabel])
+  }, [
+    isLeaveBalancePeriodKind,
+    isLeaveSnapshotKind,
+    isLeaveActivityKind,
+    balanceFrom,
+    balanceTo,
+    asOfDate,
+    periodDisplayLabel,
+  ])
 
   async function loadCompanySummary() {
     setLoadingSummary(true)
@@ -902,7 +937,7 @@ export default function AttendanceLeaveReportsPage() {
     },
   ]
 
-  // A/B: Excel-style — employee + leave type columns (filterable)
+  // A/B: Excel-style balance grid — remaining/entitlement or used count per leave type
   const vacationBalanceColumns = useMemo(() => {
     const typeCols = (leaveTypes.length
       ? leaveTypes
@@ -911,18 +946,24 @@ export default function AttendanceLeaveReportsPage() {
       key: `leave:${item.code}`,
       header: item.label,
       sortable: true,
+      widthClass: 'min-w-[6.5rem] whitespace-nowrap text-center',
+      align: 'right',
       sortValue: (row) => String(row.leaves?.[item.code] ?? ''),
-      render: (_value, row) => (
-        <span className="tabular-nums text-foreground">
-          {row.leaves?.[item.code] ?? '—'}
-        </span>
-      ),
+      render: (_value, row) => {
+        const cell = row.leaves?.[item.code] ?? '—'
+        return (
+          <span className="block text-center tabular-nums text-foreground">
+            {cell}
+          </span>
+        )
+      },
     }))
     return [
       {
         key: 'employeeName',
         header: 'Employee',
         sortable: true,
+        widthClass: 'min-w-[10rem] whitespace-nowrap',
         render: (name) => (
           <span className="text-sm font-medium text-foreground">{name || '—'}</span>
         ),
@@ -1348,9 +1389,28 @@ export default function AttendanceLeaveReportsPage() {
 
                   <div className={cn(
                     'grid gap-4 sm:grid-cols-2',
-                    mode === 'leave' ? 'lg:grid-cols-2 xl:grid-cols-4' : 'lg:grid-cols-3',
+                    mode === 'leave'
+                      ? (isLeaveBalancePeriodKind ? 'xl:grid-cols-5' : 'xl:grid-cols-4')
+                      : 'lg:grid-cols-3',
                   )}>
-                    {/* A/B/D: as-of snapshot · C/E/F: period presets · attendance: time period */}
+                    {/* A: Start/End · B/D: as-of · C/E/F: period presets · attendance: time period */}
+                    {mode === 'leave' && isLeaveBalancePeriodKind ? (
+                      <>
+                        <DatePicker
+                          label="Start Date"
+                          value={balanceFrom}
+                          onChange={(value) => setBalanceFrom(value ? startOfDay(value) : null)}
+                          hint="Optional · defaults to 1 Jan this year"
+                        />
+                        <DatePicker
+                          label="End Date"
+                          value={balanceTo}
+                          onChange={(value) => setBalanceTo(value ? startOfDay(value) : null)}
+                          hint="Optional · defaults to today"
+                        />
+                      </>
+                    ) : null}
+
                     {mode === 'leave' && isLeaveSnapshotKind ? (
                       <DatePicker
                         label="As of Date"
@@ -1424,9 +1484,11 @@ export default function AttendanceLeaveReportsPage() {
                 <div className="flex flex-col gap-3 rounded-b-xl border-t border-border bg-surface/50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
                   <p className="text-xs text-muted sm:max-w-md">
                     {mode === 'leave'
-                      ? (isLeaveSnapshotKind
-                        ? `Balances and on-leave status use As of Date (${leaveDateSummaryLabel}).`
-                        : `Only leave overlapping ${leaveDateSummaryLabel} will be returned.`)
+                      ? (isLeaveBalancePeriodKind
+                        ? `Balances use leave taken between ${leaveDateSummaryLabel}.`
+                        : isLeaveSnapshotKind
+                          ? `Balances and on-leave status use As of Date (${leaveDateSummaryLabel}).`
+                          : `Only leave overlapping ${leaveDateSummaryLabel} will be returned.`)
                       : `Attendance data will be loaded for ${periodDisplayLabel}.`}
                   </p>
                   <Button
@@ -1473,7 +1535,9 @@ export default function AttendanceLeaveReportsPage() {
             <div className="mt-3 flex flex-wrap gap-2">
               {(mode === 'leave'
                 ? [
-                  isLeaveSnapshotKind ? leaveDateSummaryLabel : `Period: ${leaveDateSummaryLabel}`,
+                  isLeaveSnapshotKind
+                    ? leaveDateSummaryLabel
+                    : `Period: ${leaveDateSummaryLabel}`,
                   `Dept: ${departmentFilterLabel}`,
                   `Employees: ${employeeFilterLabel}`,
                   `Type: ${vacationTypeFilterLabel}`,

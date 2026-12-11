@@ -39,26 +39,39 @@ const {
 } = require('../utils/financialCost');
 
 const LEAVE_TYPE_LABELS = {
-  V: 'Annual Leave',
+  OW: 'Worked off day',
+  OT: 'Compensatory off',
   U: 'Unpaid Leave',
+  V: 'Annual Leave',
+  PH: 'Public holiday leave',
+  PW: 'Worked holiday',
   S: 'Sick Leave',
   M: 'Maternity',
   PF: 'Paternity',
+  W: 'Workshop',
   OVL: 'Overtime Leave',
   E: 'Emergency Leave',
   PT: 'Public Taken',
 };
 
-/** Leave types shown on balance reports A/B (remaining/entitlement or used). */
+/**
+ * Leave types shown on balance reports A/B (Excel-style grid).
+ * Entitlement types → remaining/entitlement (e.g. 13/14); others → used count; N/A → —.
+ * Column order matches the balance sheet layout.
+ */
 const BALANCE_LEAVE_TYPES = [
-  { code: 'S', label: 'Sick leave', entitlementKey: 'sickEntitlement' },
   { code: 'V', label: 'Annual leave', entitlementKey: 'annualEntitlement' },
+  { code: 'S', label: 'Sick leave', entitlementKey: 'sickEntitlement' },
   { code: 'M', label: 'Maternity leave', entitlementKey: 'maternityEntitlement' },
   { code: 'PF', label: 'Paternity leave', entitlementKey: 'paternityEntitlement' },
   { code: 'U', label: 'Unpaid leave', entitlementKey: null },
   { code: 'E', label: 'Emergency leave', entitlementKey: null },
   { code: 'OVL', label: 'Overtime leave', entitlementKey: null },
-  { code: 'PT', label: 'Public taken', entitlementKey: null },
+  { code: 'PH', label: 'Public holiday', entitlementKey: null },
+  { code: 'OW', label: 'Worked off day', entitlementKey: null },
+  { code: 'OT', label: 'Compensatory off', entitlementKey: null },
+  { code: 'PW', label: 'Worked holiday', entitlementKey: null },
+  { code: 'W', label: 'Workshop', entitlementKey: null },
 ];
 const BALANCE_LEAVE_CODES = BALANCE_LEAVE_TYPES.map((item) => item.code);
 
@@ -74,20 +87,20 @@ const VACATION_KINDS = new Set([
 const router = express.Router();
 const STAFF_ROLES = ['employee', 'hod', 'hr', 'finance'];
 
-/** Codes available in the vacation/day-type filter (OW shown as OFF in UI). */
+/** Codes available in the Vacation Type filter. */
 const REPORT_TYPES = [
-  { code: 'V', label: 'Annual leave' },
-  { code: 'PH', label: 'Public holiday (PH)' },
-  { code: 'OW', label: 'OFF · Off work day (OW)' },
-  { code: 'PW', label: 'PW · Paid / holiday work' },
-  { code: 'U', label: 'Unpaid leave' },
-  { code: 'S', label: 'Sick leave' },
-  { code: 'M', label: 'Maternity' },
-  { code: 'PF', label: 'Paternity' },
-  { code: 'E', label: 'Emergency leave' },
-  { code: 'OT', label: 'Compensatory off (OT)' },
-  { code: 'PT', label: 'Public Taken (PT)' },
-  { code: 'OVL', label: 'Overtime leave (OVL)' },
+  { code: 'OW', label: 'OW · Worked off day' },
+  { code: 'OT', label: 'OT · Compensatory off (take OW later)' },
+  { code: 'U', label: 'U · Unpaid leave' },
+  { code: 'V', label: 'V · Annual leave' },
+  { code: 'PH', label: 'PH · Public holiday leave' },
+  { code: 'PW', label: 'PW · Worked public holiday' },
+  { code: 'S', label: 'S · Sick leave' },
+  { code: 'M', label: 'M · Maternity' },
+  { code: 'PF', label: 'PF · Paternity' },
+  { code: 'W', label: 'W · Workshop / business' },
+  { code: 'OVL', label: 'OVL · Overtime leave' },
+  { code: 'E', label: 'E · Emergency leave' },
 ];
 
 const REPORT_TYPE_CODES = new Set(REPORT_TYPES.map((item) => item.code));
@@ -336,6 +349,24 @@ function upcomingApprovedDays(request, today) {
   return 0;
 }
 
+/** Count leave days that fall inside [start, end] (ISO dates). */
+function daysInPeriod(request, start, end) {
+  const days = Array.isArray(request.days) ? request.days : [];
+  if (days.length) {
+    return days.filter((date) => date >= start && date <= end).length;
+  }
+  if (!request.startDate || !request.endDate) return 0;
+  if (!rangesOverlap(request.startDate, request.endDate, start, end)) return 0;
+  const from = request.startDate > start ? request.startDate : start;
+  const to = request.endDate < end ? request.endDate : end;
+  if (from > to) return 0;
+  // Inclusive calendar-day span for requests without an explicit days[] list
+  const startMs = Date.parse(`${from}T00:00:00Z`);
+  const endMs = Date.parse(`${to}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return dayCountOf(request);
+  return Math.floor((endMs - startMs) / 86400000) + 1;
+}
+
 function round2(value) {
   return Math.round(Number(value) * 100) / 100;
 }
@@ -404,13 +435,13 @@ router.get('/filters', asyncHandler(async (req, res) => {
     vacationKinds: [
       {
         value: 'balance',
-        label: 'A · Vacation balance up-to-date',
-        description: 'Current leave entitlement, used days and remaining balance for each employee as of the selected date (not a date-range transaction list).',
+        label: 'A · Vacation balance within period',
+        description: 'Leave entitlement, days used inside the selected start–end dates, and remaining balance for each employee (period usage, not a transaction list).',
       },
       {
         value: 'balance-approved',
         label: 'B · Balance with approved vacations',
-        description: 'Same as current balance, also subtracting approved upcoming leave that is booked after the as-of date.',
+        description: 'Current leave balances as of a single date, also subtracting approved upcoming leave booked after that date.',
       },
       {
         value: 'taken',
@@ -1141,9 +1172,25 @@ router.get('/vacations', asyncHandler(async (req, res) => {
     return res.json(emptyPayload);
   }
 
-  // ---- A / B: current leave balances as of a snapshot date (not a rolling period) ----
+  // ---- A: balance within Start–End period · B: balances as of a snapshot date ----
   if (kind === 'balance' || kind === 'balance-approved') {
-    const asOf = range.asOf || range.end || today;
+    const periodMode = kind === 'balance';
+    // A: prefer explicit from/to so End Date can be year-end (not capped to today)
+    let start = null;
+    let end = range.asOf || range.end || today;
+    if (periodMode) {
+      const fromQ = String(req.query.from || '').trim();
+      const toQ = String(req.query.to || '').trim();
+      if (isISODate(fromQ) && isISODate(toQ) && fromQ <= toQ) {
+        start = fromQ;
+        end = toQ;
+      } else {
+        start = range.start || today;
+        end = range.end || today;
+      }
+    }
+    const asOf = end;
+
     let selectedTypes = BALANCE_LEAVE_TYPES;
     if (req.query.types != null && String(req.query.types).trim() !== '') {
       const wanted = new Set(
@@ -1154,28 +1201,74 @@ router.get('/vacations', asyncHandler(async (req, res) => {
       }
     }
     const selectedCodes = selectedTypes.map((item) => item.code);
+    const entitlementCodes = new Set(
+      selectedTypes.filter((item) => item.entitlementKey).map((item) => item.code),
+    );
+    // Entitlement columns (S/V/M/PF): closing balance as of End Date → remaining/entitlement
+    // Usage-only columns (U/E/OVL/…): days marked inside Start–End → integer used count
+    const closingCodes = selectedCodes.filter((code) => entitlementCodes.has(code));
+    const periodCodes = selectedCodes.filter((code) => !entitlementCodes.has(code));
 
-    const [leaveRows, takenAgg] = await Promise.all([
+    const attendanceQueries = [];
+    if (closingCodes.length) {
+      attendanceQueries.push(
+        Attendance.aggregate([
+          {
+            $match: {
+              employee: { $in: staffIds },
+              code: { $in: closingCodes },
+              date: { $lte: asOf },
+            },
+          },
+          { $group: { _id: { employee: '$employee', code: '$code' }, count: { $sum: 1 } } },
+        ]),
+      );
+    } else {
+      attendanceQueries.push(Promise.resolve([]));
+    }
+    if (periodMode && periodCodes.length) {
+      attendanceQueries.push(
+        Attendance.aggregate([
+          {
+            $match: {
+              employee: { $in: staffIds },
+              code: { $in: periodCodes },
+              date: { $gte: start, $lte: end },
+            },
+          },
+          { $group: { _id: { employee: '$employee', code: '$code' }, count: { $sum: 1 } } },
+        ]),
+      );
+    } else if (!periodMode && periodCodes.length) {
+      attendanceQueries.push(
+        Attendance.aggregate([
+          {
+            $match: {
+              employee: { $in: staffIds },
+              code: { $in: periodCodes },
+              date: { $lte: asOf },
+            },
+          },
+          { $group: { _id: { employee: '$employee', code: '$code' }, count: { $sum: 1 } } },
+        ]),
+      );
+    } else {
+      attendanceQueries.push(Promise.resolve([]));
+    }
+
+    const [leaveRows, closingAgg, periodAgg] = await Promise.all([
       LeaveRequest.find({
         company: companyId,
         employee: { $in: staffIds },
         type: { $in: selectedCodes },
         status: { $in: [...OPEN_LEAVE_STATUSES, 'approved'] },
       }).select('employee type status dayCount days startDate endDate'),
-      Attendance.aggregate([
-        {
-          $match: {
-            employee: { $in: staffIds },
-            code: { $in: selectedCodes },
-            date: { $lte: asOf },
-          },
-        },
-        { $group: { _id: { employee: '$employee', code: '$code' }, count: { $sum: 1 } } },
-      ]),
+      attendanceQueries[0],
+      attendanceQueries[1],
     ]);
 
     const takenByEmployeeCode = new Map();
-    for (const row of takenAgg) {
+    for (const row of [...closingAgg, ...periodAgg]) {
       const key = `${String(row._id.employee)}:${row._id.code}`;
       takenByEmployeeCode.set(key, row.count);
     }
@@ -1186,11 +1279,23 @@ router.get('/vacations', asyncHandler(async (req, res) => {
     for (const request of leaveRows) {
       const type = request.type;
       const key = `${String(request.employee)}:${type}`;
-      const days = dayCountOf(request);
       if (OPEN_LEAVE_STATUSES.includes(request.status)) {
-        pendingByEmployeeCode.set(key, (pendingByEmployeeCode.get(key) || 0) + days);
+        let pendingDays;
+        if (entitlementCodes.has(type)) {
+          // Closing balance: count open pending that started on/before end
+          pendingDays = (!request.startDate || request.startDate <= asOf)
+            ? dayCountOf(request)
+            : 0;
+        } else if (periodMode) {
+          pendingDays = daysInPeriod(request, start, end);
+        } else {
+          pendingDays = dayCountOf(request);
+        }
+        if (pendingDays) {
+          pendingByEmployeeCode.set(key, (pendingByEmployeeCode.get(key) || 0) + pendingDays);
+        }
       }
-      if (request.status === 'approved') {
+      if (request.status === 'approved' && kind === 'balance-approved') {
         const upcoming = upcomingApprovedDays(request, asOf);
         if (upcoming) {
           upcomingByEmployeeCode.set(key, (upcomingByEmployeeCode.get(key) || 0) + upcoming);
@@ -1202,7 +1307,7 @@ router.get('/vacations', asyncHandler(async (req, res) => {
       const key = `${employeeId}:${code}`;
       const taken = takenByEmployeeCode.get(key) || 0;
       const pending = pendingByEmployeeCode.get(key) || 0;
-      // A: remaining ignores future approved bookings; B: subtracts approved leave after asOf
+      // B only: subtract approved leave booked after asOf
       const upcoming = kind === 'balance-approved'
         ? (upcomingByEmployeeCode.get(key) || 0)
         : 0;
@@ -1215,7 +1320,7 @@ router.get('/vacations', asyncHandler(async (req, res) => {
         remaining,
         entitlement,
         used: taken,
-        // remaining / entitlement (e.g. 13/14)
+        // remaining / entitlement (e.g. 13/14) — same layout as the balance sheet
         display: `${remaining}/${entitlement}`,
       };
     }
@@ -1250,8 +1355,8 @@ router.get('/vacations', asyncHandler(async (req, res) => {
       ...emptyPayload,
       range: {
         ...emptyPayload.range,
-        asOf,
-        label: `As of ${asOf}`,
+        ...(periodMode ? { startDate: start, endDate: end } : { asOf }),
+        label: periodMode ? `${start} → ${end}` : `As of ${asOf}`,
       },
       leaveTypes,
       rows,
