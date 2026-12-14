@@ -116,6 +116,14 @@ export function Table({
           ) : (
             sortedRows.map((row, rowIndex) => {
               const extraRowClass = typeof rowClassName === 'function' ? rowClassName(row) : rowClassName
+              const trailingKeep = row.isDepartmentTotal && row.departmentMergeTrailing != null
+                ? Math.max(0, Number(row.departmentMergeTrailing))
+                : null
+              const mergeCount = trailingKeep != null
+                ? Math.max(1, columns.length - trailingKeep)
+                : (row.isDepartmentTotal && row.departmentMergeAll ? columns.length : 0)
+              const mergeLabel = row.department?.name || row.name || row.employeeName || ''
+
               return (
                 <tr
                   key={row[rowKey]}
@@ -126,21 +134,52 @@ export function Table({
                       : 'text-foreground hover:bg-surface/80'),
                   )}
                 >
-                  {columns.map((column) => (
-                    <td
-                      key={column.key}
-                      className={cn(
-                        'align-middle',
-                        sheet
-                          ? 'border border-[#c5c9d0] px-3 py-2'
-                          : 'border-t border-border px-4 py-3',
-                        column.align === 'right' && 'text-right',
-                        column.widthClass,
-                      )}
-                    >
-                      {column.render ? column.render(row[column.key], row, rowIndex) : row[column.key]}
-                    </td>
-                  ))}
+                  {mergeCount > 0 ? (
+                    <>
+                      <td
+                        colSpan={mergeCount}
+                        className={cn(
+                          'align-middle font-semibold text-primary',
+                          sheet
+                            ? 'border border-[#c5c9d0] px-3 py-2'
+                            : 'border-t border-border px-4 py-3',
+                        )}
+                      >
+                        {mergeLabel}
+                      </td>
+                      {columns.slice(mergeCount).map((column) => (
+                        <td
+                          key={column.key}
+                          className={cn(
+                            'align-middle',
+                            sheet
+                              ? 'border border-[#c5c9d0] px-3 py-2'
+                              : 'border-t border-border px-4 py-3',
+                            column.align === 'right' && 'text-right',
+                            column.widthClass,
+                          )}
+                        >
+                          {column.render ? column.render(row[column.key], row, rowIndex) : row[column.key]}
+                        </td>
+                      ))}
+                    </>
+                  ) : (
+                    columns.map((column) => (
+                      <td
+                        key={column.key}
+                        className={cn(
+                          'align-middle',
+                          sheet
+                            ? 'border border-[#c5c9d0] px-3 py-2'
+                            : 'border-t border-border px-4 py-3',
+                          column.align === 'right' && 'text-right',
+                          column.widthClass,
+                        )}
+                      >
+                        {column.render ? column.render(row[column.key], row, rowIndex) : row[column.key]}
+                      </td>
+                    ))
+                  )}
                 </tr>
               )
             })

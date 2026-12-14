@@ -186,6 +186,10 @@ function parseIdList(raw) {
   return parts.filter((id) => mongoose.isValidObjectId(id));
 }
 
+function countDataRows(rows) {
+  return rows.filter((row) => !row.isTotal && !row.isCompanyTotal).length;
+}
+
 function parseTypeList(raw) {
   if (raw == null || raw === '') return [...REPORT_TYPE_CODES];
   const parts = Array.isArray(raw)
@@ -432,6 +436,38 @@ router.get('/filters', asyncHandler(async (req, res) => {
     employees: employees.map((user) => publicEmployee(user, access.includeFinancial)),
     types: REPORT_TYPES,
     standardWorkingHours: policy.standardWorkingHours,
+    attendanceKinds: [
+      {
+        value: 'sheet-details',
+        label: '1 · Attendance Sheet details',
+        description: 'Original attendance matrix: day marks (P, V, Ab, …), working hours, and avg. day — unchanged.',
+        ready: true,
+      },
+      {
+        value: 'fte',
+        label: '2 · FTE',
+        description: 'Full-time equivalent (9h = 1 day). FTE = Working Hours ÷ Full FTE 1. Use Per Employee, Per Department, or Per Company. Example: 189 / 270 = 70%.',
+        ready: true,
+      },
+      {
+        value: 'missing-punch',
+        label: '3 · Pending Punch',
+        description: 'Only dates with a missing punch. Shows Pending Missing in, Missing out, or Missing in -Out.',
+        ready: true,
+      },
+      {
+        value: 'extra-hours',
+        label: '4 · Extra Hours Report',
+        description: 'Approved extra/OT hours by day. Only dates with extra hours are shown; Working Hours is the row total.',
+        ready: true,
+      },
+      {
+        value: 'attendance-summary',
+        label: '5 · Attendance Summary',
+        description: 'Per employee: Present, Off, leave/code counts, OV Hours, and Working Hours for the period.',
+        ready: true,
+      },
+    ],
     vacationKinds: [
       {
         value: 'balance',
@@ -934,6 +970,718 @@ function formatWorkedHM(hours) {
   const m = totalMin % 60;
   return `${h}:${String(m).padStart(2, '0')}`;
 }
+
+/**
+ * FTE reports (Excel layout):
+ * - fte-employee: Name | Working Hours | Full FTE 1 | FTE %
+ * - fte-department: same columns, aggregated by department
+ * Full FTE 1 = calendar days in period × standardWorkingHours (default 9). Example: 189/270 = 70%.
+ */
+router.get('/fte', asyncHandler(async (req, res) => {
+  const companyId = requireCompany(req, res);
+  if (!companyId) return undefined;
+
+  const access = await resolveReportAccess(req, res, companyId);
+  if (!access) return undefined;
+
+  const today = todayISO();
+  const range = resolveReportRange(req.query, today);
+  if (range.error) {
+    return res.status(400).json({ success: false, message: range.error });
+  }
+
+  const kind = String(req.query.kind || 'fte-employee').trim().toLowerCase();
+  if (!['fte-employee', 'fte-department', 'fte-company'].includes(kind)) {
+    return res.status(400).json({
+      success: false,
+      message: 'This attendance report type is not available yet',
+    });
+  }
+
+  const staffFilter = applyStaffScope({
+    company: companyId,
+    role: { $in: STAFF_ROLES },
+  }, access);
+
+  const [company, employees] = await Promise.all([
+    Company.findById(companyId).select('policy name'),
+    User.find(staffFilter)
+      .select('name email jobTitle role department')
+      .populate('department', 'name')
+      .sort({ name: 1 }),
+  ]);
+
+  const policy = policyOf(company);
+  const standardHours = Number(policy.standardWorkingHours) || 9;
+  const dates = enumerateDatesISO(range.start, range.end);
+  const dayCount = dates.length;
+  const fullFte1 = round2(dayCount * standardHours);
+  const employeeIds = employees.map((employee) => employee._id);
+
+  const punches = employeeIds.length
+    ? await TimePunch.find({
+      company: companyId,
+      employee: { $in: employeeIds },
+      date: { $gte: range.start, $lte: range.end },
+    }).select('employee date clockIn clockOut')
+    : [];
+
+  const workedByEmployee = new Map();
+  for (const punch of punches) {
+    if (!punch.clockOut) continue;
+    const hours = hoursBetween(punch.clockIn, punch.clockOut);
+    if (!Number.isFinite(hours) || hours <= 0) continue;
+    const key = String(punch.employee);
+    workedByEmployee.set(key, round2((workedByEmployee.get(key) || 0) + hours));
+  }
+
+  let rows;
+  let companyFte = null;
+
+  if (kind === 'fte-department' || kind === 'fte-company') {
+    const byDept = new Map();
+    for (const employee of employees) {
+      const person = publicEmployee(employee, access.includeFinancial);
+      const deptId = person.department?.id || 'none';
+      const deptName = person.department?.name || 'No department';
+      if (!byDept.has(deptId)) {
+        byDept.set(deptId, {
+          id: deptId,
+          name: deptName,
+          employeeCount: 0,
+          workedHours: 0,
+        });
+      }
+      const bucket = byDept.get(deptId);
+      bucket.employeeCount += 1;
+      bucket.workedHours = round2(
+        bucket.workedHours + (workedByEmployee.get(String(employee._id)) || 0),
+      );
+    }
+
+    rows = [...byDept.values()].map((bucket) => {
+      // Full FTE 1 for a department = one full-time load × headcount
+      const expectedHours = round2(fullFte1 * bucket.employeeCount);
+      const fteRatio = expectedHours > 0 ? bucket.workedHours / expectedHours : 0;
+      const ftePercent = round2(fteRatio * 100);
+      return {
+        id: bucket.id,
+        name: bucket.name,
+        employeeCount: bucket.employeeCount,
+        workedHours: bucket.workedHours,
+        fullFte1: expectedHours,
+        expectedHours,
+        fteRatio: round2(fteRatio),
+        ftePercent,
+        fteLabel: `${Math.round(ftePercent)}%`,
+      };
+    });
+
+    rows.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+
+    // Department + Company: footer total from filtered rows (same FTE formula)
+    const totalWorked = round2(rows.reduce((sum, row) => sum + Number(row.workedHours || 0), 0));
+    const totalFullFte = round2(rows.reduce((sum, row) => sum + Number(row.fullFte1 || 0), 0));
+    const totalPercent = totalFullFte > 0 ? round2((totalWorked / totalFullFte) * 100) : 0;
+    const totalLabel = kind === 'fte-company' ? 'Company FTE' : 'Total';
+    companyFte = {
+      label: totalLabel,
+      workedHours: totalWorked,
+      fullFte1: totalFullFte,
+      ftePercent: totalPercent,
+      fteLabel: `${Math.round(totalPercent)}%`,
+    };
+    rows.push({
+      id: '__fte_total__',
+      name: totalLabel,
+      employeeCount: employees.length,
+      workedHours: totalWorked,
+      fullFte1: totalFullFte,
+      expectedHours: totalFullFte,
+      fteRatio: totalFullFte > 0 ? round2(totalWorked / totalFullFte) : 0,
+      ftePercent: totalPercent,
+      fteLabel: `${Math.round(totalPercent)}%`,
+      isCompanyTotal: true,
+      isTotal: true,
+    });
+  } else {
+    rows = employees.map((employee) => {
+      const person = publicEmployee(employee, access.includeFinancial);
+      const workedHours = workedByEmployee.get(String(employee._id)) || 0;
+      const fteRatio = fullFte1 > 0 ? workedHours / fullFte1 : 0;
+      const ftePercent = round2(fteRatio * 100);
+      return {
+        id: person.id,
+        name: person.name,
+        employeeId: person.id,
+        department: person.department,
+        workedHours,
+        fullFte1,
+        expectedHours: fullFte1,
+        fteRatio: round2(fteRatio),
+        ftePercent,
+        fteLabel: `${Math.round(ftePercent)}%`,
+      };
+    });
+
+    rows.sort((a, b) => {
+      const deptA = a.department?.name || '';
+      const deptB = b.department?.name || '';
+      if (deptA !== deptB) return deptA.localeCompare(deptB);
+      return String(a.name).localeCompare(String(b.name));
+    });
+
+    if (rows.length) {
+      const totalWorked = round2(rows.reduce((sum, row) => sum + Number(row.workedHours || 0), 0));
+      const totalFullFte = round2(rows.reduce((sum, row) => sum + Number(row.fullFte1 || 0), 0));
+      const totalPercent = totalFullFte > 0 ? round2((totalWorked / totalFullFte) * 100) : 0;
+      rows.push({
+        id: '__fte_total__',
+        name: 'Total',
+        workedHours: totalWorked,
+        fullFte1: totalFullFte,
+        expectedHours: totalFullFte,
+        fteRatio: totalFullFte > 0 ? round2(totalWorked / totalFullFte) : 0,
+        ftePercent: totalPercent,
+        fteLabel: `${Math.round(totalPercent)}%`,
+        isCompanyTotal: true,
+        isTotal: true,
+      });
+    }
+
+  }
+
+  const dataRowCount = countDataRows(rows);
+
+  return res.json({
+    success: true,
+    kind,
+    range: {
+      period: range.period,
+      startDate: range.start,
+      endDate: range.end,
+      label: range.label,
+    },
+    standardWorkingHours: standardHours,
+    fullFte1,
+    dayCount,
+    companyFte,
+    rows,
+    rowCount: dataRowCount,
+  });
+}));
+
+const SKIP_MISSING_PUNCH_CODES = new Set([
+  'O', 'OW', 'PH', 'V', 'S', 'M', 'PF', 'U', 'E', 'OVL', 'OT', 'PT', 'W', 'I', 'Ab', 'AB',
+]);
+
+/**
+ * Pending Punch / Missing Punch:
+ * Employee × date matrix, but ONLY dates that have at least one missing punch.
+ * Labels: Pending Missing out | Pending Missing in | Pending Missing in -Out
+ */
+router.get('/missing-punch', asyncHandler(async (req, res) => {
+  const companyId = requireCompany(req, res);
+  if (!companyId) return undefined;
+
+  const access = await resolveReportAccess(req, res, companyId);
+  if (!access) return undefined;
+
+  const today = todayISO();
+  const range = resolveReportRange(req.query, today);
+  if (range.error) {
+    return res.status(400).json({ success: false, message: range.error });
+  }
+
+  const staffFilter = applyStaffScope({
+    company: companyId,
+    role: { $in: STAFF_ROLES },
+  }, access);
+
+  const [company, employees, holidays] = await Promise.all([
+    Company.findById(companyId).select('policy name weekendDays'),
+    User.find(staffFilter)
+      .select('name email jobTitle role department hireDate createdAt')
+      .populate('department', 'name')
+      .sort({ name: 1 }),
+    PublicHoliday.find({
+      company: companyId,
+      date: { $gte: range.start, $lte: range.end },
+    }).select('date name'),
+  ]);
+
+  const weekendDays = weekendDaysOf(company);
+  const holidayDates = new Set(holidays.map((holiday) => holiday.date));
+  const dates = enumerateDatesISO(range.start, range.end);
+  const employeeIds = employees.map((employee) => employee._id);
+
+  const [marks, punches] = employeeIds.length
+    ? await Promise.all([
+      Attendance.find({
+        company: companyId,
+        employee: { $in: employeeIds },
+        date: { $gte: range.start, $lte: range.end },
+      }).select('employee date code'),
+      TimePunch.find({
+        company: companyId,
+        employee: { $in: employeeIds },
+        date: { $gte: range.start, $lte: range.end },
+      }).select('employee date clockIn clockOut').sort({ clockIn: 1 }),
+    ])
+    : [[], []];
+
+  const markByKey = new Map();
+  for (const mark of marks) {
+    markByKey.set(`${String(mark.employee)}:${mark.date}`, mark);
+  }
+
+  const punchesByKey = new Map();
+  for (const punch of punches) {
+    const key = `${String(punch.employee)}:${punch.date}`;
+    if (!punchesByKey.has(key)) punchesByKey.set(key, []);
+    punchesByKey.get(key).push(punch);
+  }
+
+  function registrationDateForEmployee(employee) {
+    if (employee.createdAt) {
+      const created = new Date(employee.createdAt);
+      if (!Number.isNaN(created.getTime())) {
+        const m = String(created.getMonth() + 1).padStart(2, '0');
+        const d = String(created.getDate()).padStart(2, '0');
+        return `${created.getFullYear()}-${m}-${d}`;
+      }
+    }
+    if (employee.hireDate && isISODate(employee.hireDate)) return employee.hireDate;
+    return null;
+  }
+
+  function missingLabelForDay(mark, dayPunches) {
+    const code = normalizeCode(mark?.code) || mark?.code || null;
+    if (code && SKIP_MISSING_PUNCH_CODES.has(code)) return null;
+
+    const list = dayPunches || [];
+    if (!list.length) {
+      // Marked present without punches → missing in only; empty work day → missing both
+      if (code === 'P') return 'Pending Missing in';
+      return 'Pending Missing in -Out';
+    }
+
+    const hasOpen = list.some((punch) => !punch.clockOut);
+    if (hasOpen) return 'Pending Missing out';
+    return null;
+  }
+
+  const dateHasMissing = new Set();
+  const draftRows = [];
+
+  for (const employee of employees) {
+    const person = publicEmployee(employee, access.includeFinancial);
+    const startDate = registrationDateForEmployee(employee);
+    const cells = {};
+    let missingCount = 0;
+
+    for (const date of dates) {
+      if (date > today) continue;
+      if (startDate && date < startDate) continue;
+
+      const resolved = resolveCell(date, null, weekendDays, holidayDates);
+      // Only evaluate expected work days (skip default OFF / PH calendar days)
+      if (resolved.kind !== 'work') continue;
+
+      const key = `${String(employee._id)}:${date}`;
+      const mark = markByKey.get(key) || null;
+      const dayPunches = punchesByKey.get(key) || [];
+      const label = missingLabelForDay(mark, dayPunches);
+      if (!label) continue;
+
+      cells[date] = { label, display: label };
+      dateHasMissing.add(date);
+      missingCount += 1;
+    }
+
+    if (!missingCount) continue;
+
+    draftRows.push({
+      id: person.id,
+      employeeId: person.id,
+      name: person.name,
+      department: person.department,
+      cells,
+      missingCount,
+    });
+  }
+
+  const missingDates = dates.filter((date) => dateHasMissing.has(date));
+  const rows = draftRows.map((row) => {
+    const trimmed = {};
+    for (const date of missingDates) {
+      if (row.cells[date]) trimmed[date] = row.cells[date];
+    }
+    return { ...row, cells: trimmed };
+  });
+
+  if (rows.length) {
+    const totalMissing = rows.reduce((sum, row) => sum + Number(row.missingCount || 0), 0);
+    rows.push({
+      id: '__missing_punch_total__',
+      name: 'Total',
+      department: null,
+      cells: {},
+      missingCount: totalMissing,
+      isTotal: true,
+      isCompanyTotal: true,
+    });
+  }
+
+  const deptNames = [...new Set(
+    rows
+      .filter((row) => !row.isTotal)
+      .map((row) => row.department?.name)
+      .filter(Boolean),
+  )];
+
+  return res.json({
+    success: true,
+    kind: 'missing-punch',
+    range: {
+      period: range.period,
+      startDate: range.start,
+      endDate: range.end,
+      label: range.label,
+    },
+    departmentLabel: deptNames.length === 1
+      ? `${deptNames[0]} Department`
+      : (deptNames.length ? 'Selected departments' : 'All departments'),
+    dates: missingDates,
+    dateLabels: missingDates.map(shortDateLabel),
+    rows,
+    rowCount: countDataRows(rows),
+  });
+}));
+
+/** Excel Attendance Summary columns (code day-counts + hours). */
+const ATTENDANCE_SUMMARY_COUNT_CODES = [
+  'Present', 'Off', 'OW', 'OT', 'U', 'V', 'PH', 'PW', 'PT', 'S', 'M', 'PF', 'W', 'OVL', 'E', 'WR',
+];
+
+/**
+ * Extra Hours Report: employee × date matrix of approved OT hours.
+ * Only dates that have extra hours appear as columns; Working Hours = row sum.
+ */
+router.get('/extra-hours', asyncHandler(async (req, res) => {
+  const companyId = requireCompany(req, res);
+  if (!companyId) return undefined;
+
+  const access = await resolveReportAccess(req, res, companyId);
+  if (!access) return undefined;
+
+  const today = todayISO();
+  const range = resolveReportRange(req.query, today);
+  if (range.error) {
+    return res.status(400).json({ success: false, message: range.error });
+  }
+
+  const staffFilter = applyStaffScope({
+    company: companyId,
+    role: { $in: STAFF_ROLES },
+  }, access);
+
+  const employees = await User.find(staffFilter)
+    .select('name email jobTitle role department')
+    .populate('department', 'name')
+    .sort({ name: 1 });
+
+  const employeeIds = employees.map((employee) => employee._id);
+
+  const otRows = employeeIds.length
+    ? await OvertimeRequest.find({
+      company: companyId,
+      employee: { $in: employeeIds },
+      status: 'approved',
+      date: { $gte: range.start, $lte: range.end },
+    }).select('employee date hours creditedHours workedHours')
+    : [];
+
+  const hoursByKey = new Map();
+  const dateHasExtra = new Set();
+
+  for (const row of otRows) {
+    const hours = Number(row.creditedHours) || Number(row.workedHours) || Number(row.hours) || 0;
+    if (!hours) continue;
+    const key = `${String(row.employee)}:${row.date}`;
+    hoursByKey.set(key, round2((hoursByKey.get(key) || 0) + hours));
+    dateHasExtra.add(row.date);
+  }
+
+  const dates = enumerateDatesISO(range.start, range.end)
+    .filter((date) => dateHasExtra.has(date));
+
+  const rows = [];
+  for (const employee of employees) {
+    const person = publicEmployee(employee, access.includeFinancial);
+    const cells = {};
+    let workingHours = 0;
+
+    for (const date of dates) {
+      const key = `${String(employee._id)}:${date}`;
+      const hours = hoursByKey.get(key);
+      if (hours == null) continue;
+      cells[date] = {
+        hours,
+        display: Number.isInteger(hours) ? String(hours) : hours.toFixed(1),
+      };
+      workingHours = round2(workingHours + hours);
+    }
+
+    if (!workingHours) continue;
+
+    rows.push({
+      id: person.id,
+      name: person.name,
+      department: person.department,
+      cells,
+      workingHours,
+    });
+  }
+
+  rows.sort((a, b) => {
+    const deptA = a.department?.name || '';
+    const deptB = b.department?.name || '';
+    if (deptA !== deptB) return deptA.localeCompare(deptB);
+    return String(a.name).localeCompare(String(b.name));
+  });
+
+  if (rows.length) {
+    const totalCells = {};
+    let totalWorking = 0;
+    for (const date of dates) {
+      let daySum = 0;
+      for (const row of rows) {
+        const hours = Number(row.cells?.[date]?.hours || 0);
+        if (hours) daySum = round2(daySum + hours);
+      }
+      if (daySum) {
+        totalCells[date] = {
+          hours: daySum,
+          display: Number.isInteger(daySum) ? String(daySum) : daySum.toFixed(1),
+        };
+      }
+    }
+    for (const row of rows) totalWorking = round2(totalWorking + Number(row.workingHours || 0));
+    rows.push({
+      id: '__extra_hours_total__',
+      name: 'Total',
+      cells: totalCells,
+      workingHours: totalWorking,
+      isTotal: true,
+      isCompanyTotal: true,
+    });
+  }
+
+  return res.json({
+    success: true,
+    kind: 'extra-hours',
+    range: {
+      period: range.period,
+      startDate: range.start,
+      endDate: range.end,
+      label: range.label,
+    },
+    dates,
+    dateLabels: dates.map(shortDateLabel),
+    rows,
+    rowCount: countDataRows(rows),
+  });
+}));
+
+/**
+ * Attendance Summary: per employee counts of Present/Off/leave codes + OV Hours + Working Hours.
+ */
+router.get('/attendance-summary', asyncHandler(async (req, res) => {
+  const companyId = requireCompany(req, res);
+  if (!companyId) return undefined;
+
+  const access = await resolveReportAccess(req, res, companyId);
+  if (!access) return undefined;
+
+  const today = todayISO();
+  const range = resolveReportRange(req.query, today);
+  if (range.error) {
+    return res.status(400).json({ success: false, message: range.error });
+  }
+
+  const staffFilter = applyStaffScope({
+    company: companyId,
+    role: { $in: STAFF_ROLES },
+  }, access);
+
+  const [company, employees, holidays] = await Promise.all([
+    Company.findById(companyId).select('policy name weekendDays'),
+    User.find(staffFilter)
+      .select('name email jobTitle role department hireDate createdAt')
+      .populate('department', 'name')
+      .sort({ name: 1 }),
+    PublicHoliday.find({
+      company: companyId,
+      date: { $gte: range.start, $lte: range.end },
+    }).select('date'),
+  ]);
+
+  const weekendDays = weekendDaysOf(company);
+  const holidayDates = new Set(holidays.map((holiday) => holiday.date));
+  const dates = enumerateDatesISO(range.start, range.end);
+  const employeeIds = employees.map((employee) => employee._id);
+
+  const [marks, punches, otRows] = employeeIds.length
+    ? await Promise.all([
+      Attendance.find({
+        company: companyId,
+        employee: { $in: employeeIds },
+        date: { $gte: range.start, $lte: range.end },
+      }).select('employee date code'),
+      TimePunch.find({
+        company: companyId,
+        employee: { $in: employeeIds },
+        date: { $gte: range.start, $lte: range.end },
+      }).select('employee date clockIn clockOut'),
+      OvertimeRequest.find({
+        company: companyId,
+        employee: { $in: employeeIds },
+        status: 'approved',
+        date: { $gte: range.start, $lte: range.end },
+      }).select('employee creditedHours workedHours hours'),
+    ])
+    : [[], [], []];
+
+  const markByKey = new Map();
+  for (const mark of marks) {
+    markByKey.set(`${String(mark.employee)}:${mark.date}`, mark);
+  }
+
+  const workedByEmployee = new Map();
+  for (const punch of punches) {
+    if (!punch.clockOut) continue;
+    const hours = hoursBetween(punch.clockIn, punch.clockOut);
+    if (!Number.isFinite(hours) || hours <= 0) continue;
+    const key = String(punch.employee);
+    workedByEmployee.set(key, round2((workedByEmployee.get(key) || 0) + hours));
+  }
+
+  const ovHoursByEmployee = new Map();
+  for (const row of otRows) {
+    const hours = Number(row.creditedHours) || Number(row.workedHours) || Number(row.hours) || 0;
+    if (!hours) continue;
+    const key = String(row.employee);
+    ovHoursByEmployee.set(key, round2((ovHoursByEmployee.get(key) || 0) + hours));
+  }
+
+  function registrationDateForEmployee(employee) {
+    if (employee.createdAt) {
+      const created = new Date(employee.createdAt);
+      if (!Number.isNaN(created.getTime())) {
+        const m = String(created.getMonth() + 1).padStart(2, '0');
+        const d = String(created.getDate()).padStart(2, '0');
+        return `${created.getFullYear()}-${m}-${d}`;
+      }
+    }
+    if (employee.hireDate && isISODate(employee.hireDate)) return employee.hireDate;
+    return null;
+  }
+
+  const punchedDaysByEmployee = new Map();
+  for (const punch of punches) {
+    if (!punch.clockOut) continue;
+    const key = `${String(punch.employee)}:${punch.date}`;
+    punchedDaysByEmployee.set(key, true);
+  }
+
+  function summaryBucket(markCode, resolved, hasPunch) {
+    const code = normalizeCode(markCode) || markCode || normalizeCode(resolved?.code) || resolved?.code || null;
+    if (code === 'O' || (!markCode && resolved?.kind === 'off')) return 'Off';
+    if (code === 'PH' || (!markCode && resolved?.kind === 'holiday')) return 'PH';
+    if (code && code !== 'P' && ATTENDANCE_SUMMARY_COUNT_CODES.includes(code)) return code;
+    if (code === 'P' || hasPunch) return 'Present';
+    return null;
+  }
+
+  const rows = employees.map((employee) => {
+    const person = publicEmployee(employee, access.includeFinancial);
+    const startDate = registrationDateForEmployee(employee);
+    const counts = Object.fromEntries(ATTENDANCE_SUMMARY_COUNT_CODES.map((code) => [code, 0]));
+
+    for (const date of dates) {
+      if (startDate && date < startDate) continue;
+      if (date > today) continue;
+      const key = `${String(employee._id)}:${date}`;
+      const mark = markByKey.get(key) || null;
+      const resolved = resolveCell(date, mark, weekendDays, holidayDates);
+      const hasPunch = punchedDaysByEmployee.has(key);
+      const bucket = summaryBucket(mark?.code, resolved, hasPunch);
+      if (bucket && Object.prototype.hasOwnProperty.call(counts, bucket)) {
+        counts[bucket] += 1;
+      }
+    }
+
+    return {
+      id: person.id,
+      name: person.name,
+      department: person.department,
+      section: person.jobTitle || '—',
+      ...counts,
+      ovHours: ovHoursByEmployee.get(String(employee._id)) || 0,
+      workingHours: workedByEmployee.get(String(employee._id)) || 0,
+    };
+  });
+
+  rows.sort((a, b) => {
+    const deptA = a.department?.name || '';
+    const deptB = b.department?.name || '';
+    if (deptA !== deptB) return deptA.localeCompare(deptB);
+    return String(a.name).localeCompare(String(b.name));
+  });
+
+  if (rows.length) {
+    const totals = Object.fromEntries(ATTENDANCE_SUMMARY_COUNT_CODES.map((code) => [code, 0]));
+    let ovHours = 0;
+    let workingHours = 0;
+    for (const row of rows) {
+      for (const code of ATTENDANCE_SUMMARY_COUNT_CODES) {
+        totals[code] += Number(row[code] || 0);
+      }
+      ovHours = round2(ovHours + Number(row.ovHours || 0));
+      workingHours = round2(workingHours + Number(row.workingHours || 0));
+    }
+    rows.push({
+      id: '__attendance_summary_total__',
+      name: 'Total',
+      department: null,
+      section: '',
+      ...totals,
+      ovHours,
+      workingHours,
+      isTotal: true,
+      isCompanyTotal: true,
+    });
+  }
+
+  return res.json({
+    success: true,
+    kind: 'attendance-summary',
+    range: {
+      period: range.period,
+      startDate: range.start,
+      endDate: range.end,
+      label: range.label,
+    },
+    columns: [
+      ...ATTENDANCE_SUMMARY_COUNT_CODES,
+      'ovHours',
+      'workingHours',
+    ],
+    rows,
+    rowCount: countDataRows(rows),
+  });
+}));
 
 /**
  * Attendance sheet: employee × day with Sign In / Sign Out / Worked Hours.

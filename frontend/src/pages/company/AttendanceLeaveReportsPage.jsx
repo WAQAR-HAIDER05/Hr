@@ -238,6 +238,66 @@ const REPORT_MODES = [
   { value: 'sheet', label: 'Sign In / Sign Out Sheet', icon: FileText },
 ]
 
+const FTE_SCOPE_OPTIONS = [
+  { value: 'employee', label: 'Per Employee' },
+  { value: 'department', label: 'Per Department' },
+  { value: 'company', label: 'Per Company' },
+]
+
+const DEFAULT_ATTENDANCE_KINDS = [
+  {
+    value: 'sheet-details',
+    label: '1 · Attendance Sheet details',
+    description: 'Original attendance matrix: day marks (P, V, Ab, …), working hours, and avg. day — unchanged.',
+    ready: true,
+  },
+  {
+    value: 'fte',
+    label: '2 · FTE',
+    description: 'Full-time equivalent (9h = 1 day). FTE = Working Hours ÷ Full FTE 1. Choose Per Employee, Per Department, or Per Company. Example: 189 / 270 = 70%.',
+    ready: true,
+  },
+  {
+    value: 'missing-punch',
+    label: '3 · Pending Punch',
+    description: 'Only dates with a missing punch. Pending Missing in, Missing out, or Missing in -Out.',
+    ready: true,
+  },
+  {
+    value: 'extra-hours',
+    label: '4 · Extra Hours Report',
+    description: 'Approved extra/OT hours by day. Only dates with extra hours are shown; Working Hours is the row total.',
+    ready: true,
+  },
+  {
+    value: 'attendance-summary',
+    label: '5 · Attendance Summary',
+    description: 'Per employee: Present, Off, leave/code counts, OV Hours, and Working Hours for the period.',
+    ready: true,
+  },
+]
+
+const ATTENDANCE_SUMMARY_COLUMNS = [
+  { key: 'Present', header: 'Present' },
+  { key: 'Off', header: 'Off' },
+  { key: 'OW', header: 'OW' },
+  { key: 'OT', header: 'OT' },
+  { key: 'U', header: 'U' },
+  { key: 'V', header: 'V' },
+  { key: 'PH', header: 'PH' },
+  { key: 'PW', header: 'PW' },
+  { key: 'PT', header: 'PT' },
+  { key: 'S', header: 'S' },
+  { key: 'M', header: 'M' },
+  { key: 'PF', header: 'PF' },
+  { key: 'W', header: 'W' },
+  { key: 'ovHours', header: 'OV Hours' },
+  { key: 'OVL', header: 'OVL' },
+  { key: 'E', header: 'E' },
+  { key: 'WR', header: 'WR' },
+  { key: 'workingHours', header: 'Working Hours' },
+]
+
 const DEFAULT_VACATION_KINDS = [
   {
     value: 'balance',
@@ -513,6 +573,8 @@ export default function AttendanceLeaveReportsPage() {
   const { user } = useAuth()
   const [mode, setMode] = useState('leave')
   const [vacationKind, setVacationKind] = useState('balance')
+  const [attendanceKind, setAttendanceKind] = useState('sheet-details')
+  const [fteScope, setFteScope] = useState('employee')
   const [filterMeta, setFilterMeta] = useState({
     company: null,
     departments: [],
@@ -520,6 +582,7 @@ export default function AttendanceLeaveReportsPage() {
     types: [],
     standardWorkingHours: 9,
     vacationKinds: DEFAULT_VACATION_KINDS,
+    attendanceKinds: DEFAULT_ATTENDANCE_KINDS,
     access: null,
     financialPolicy: null,
   })
@@ -570,6 +633,7 @@ export default function AttendanceLeaveReportsPage() {
           types: data.types || [],
           standardWorkingHours: data.standardWorkingHours ?? 9,
           vacationKinds: data.vacationKinds?.length ? data.vacationKinds : DEFAULT_VACATION_KINDS,
+          attendanceKinds: data.attendanceKinds?.length ? data.attendanceKinds : DEFAULT_ATTENDANCE_KINDS,
           access: data.access || null,
           financialPolicy: data.financialPolicy || null,
         })
@@ -667,6 +731,10 @@ export default function AttendanceLeaveReportsPage() {
     ? filterMeta.vacationKinds
     : DEFAULT_VACATION_KINDS
 
+  const attendanceKindOptions = filterMeta.attendanceKinds?.length
+    ? filterMeta.attendanceKinds
+    : DEFAULT_ATTENDANCE_KINDS
+
   const vacationKindLabel = useMemo(
     () => vacationKindOptions.find((item) => item.value === vacationKind)?.label || vacationKind,
     [vacationKindOptions, vacationKind],
@@ -677,6 +745,33 @@ export default function AttendanceLeaveReportsPage() {
     if (fromApi?.description) return fromApi.description
     return DEFAULT_VACATION_KINDS.find((item) => item.value === vacationKind)?.description || ''
   }, [vacationKindOptions, vacationKind])
+
+  const attendanceKindMeta = useMemo(
+    () => attendanceKindOptions.find((item) => item.value === attendanceKind)
+      || DEFAULT_ATTENDANCE_KINDS.find((item) => item.value === attendanceKind)
+      || null,
+    [attendanceKindOptions, attendanceKind],
+  )
+
+  const attendanceKindLabel = attendanceKindMeta?.label || attendanceKind
+  const attendanceKindDescription = attendanceKindMeta?.description || ''
+  const attendanceKindReady = attendanceKindMeta?.ready !== false
+  const isFteAttendanceKind = attendanceKind === 'fte'
+  const fteApiKind = fteScope === 'department'
+    ? 'fte-department'
+    : fteScope === 'company'
+      ? 'fte-company'
+      : 'fte-employee'
+  const fteScopeLabel = FTE_SCOPE_OPTIONS.find((item) => item.value === fteScope)?.label || 'Per Employee'
+  const attendanceResultsTitle = isFteAttendanceKind
+    ? `FTE · ${fteScopeLabel}`
+    : attendanceKind === 'missing-punch'
+      ? 'Pending Punch'
+      : attendanceKind === 'extra-hours'
+        ? 'Extra Hours Report'
+        : attendanceKind === 'attendance-summary'
+          ? 'Attendance Summary'
+          : (attendanceKindLabel || 'Attendance Report')
 
   const isBalanceVacationKind = vacationKind === 'balance' || vacationKind === 'balance-approved'
   /** A: balances using Start Date / End Date (usage within period). */
@@ -819,17 +914,93 @@ export default function AttendanceLeaveReportsPage() {
     const params = periodParams()
     if (departmentIds.length) params.set('departmentIds', departmentIds.join(','))
     if (employeeIds.length) params.set('employeeIds', employeeIds.join(','))
-    const data = await api(`/api/reports/attendance-matrix?${params.toString()}`)
-    setRows(data.rows || [])
-    setTotalsByCode({})
-    setRangeLabel(data.range?.label || '')
-    setAttendanceDates(data.dates || [])
-    setAttendanceDateLabels(data.dateLabels || [])
-    setAttendanceHolidays(data.holidays || [])
-    setAttendanceSummary(null)
-    setAttendanceEmployee(null)
-    setStandardHours(data.standardWorkingHours ?? filterMeta.standardWorkingHours ?? 9)
-    setResultsPage(1)
+
+    if (attendanceKind === 'sheet-details') {
+      // Original attendance matrix (day codes + Working Hours / Avg. Day) — unchanged
+      const data = await api(`/api/reports/attendance-matrix?${params.toString()}`)
+      setRows(data.rows || [])
+      setTotalsByCode({})
+      setRangeLabel(data.range?.label || '')
+      setAttendanceDates(data.dates || [])
+      setAttendanceDateLabels(data.dateLabels || [])
+      setAttendanceHolidays(data.holidays || [])
+      setAttendanceSummary(null)
+      setAttendanceEmployee(null)
+      setStandardHours(data.standardWorkingHours ?? filterMeta.standardWorkingHours ?? 9)
+      setResultsPage(1)
+      return
+    }
+
+    if (attendanceKind === 'fte') {
+      if (fteScope === 'department' && !departmentIds.length) {
+        throw new Error('Select a department first for FTE Per Department')
+      }
+      // Per Company always uses the full company scope (ignore dept/employee filters)
+      if (fteScope === 'company') {
+        params.delete('departmentIds')
+        params.delete('employeeIds')
+      }
+      params.set('kind', fteApiKind)
+      const data = await api(`/api/reports/fte?${params.toString()}`)
+      setRows(data.rows || [])
+      setTotalsByCode({})
+      setRangeLabel(data.range?.label || '')
+      setAttendanceDates([])
+      setAttendanceDateLabels([])
+      setAttendanceHolidays([])
+      setAttendanceSummary(null)
+      setAttendanceEmployee(null)
+      setStandardHours(data.standardWorkingHours ?? filterMeta.standardWorkingHours ?? 9)
+      setResultsPage(1)
+      return
+    }
+
+    if (attendanceKind === 'missing-punch') {
+      const data = await api(`/api/reports/missing-punch?${params.toString()}`)
+      setRows(data.rows || [])
+      setTotalsByCode({})
+      setRangeLabel([
+        data.range?.label,
+        data.departmentLabel,
+      ].filter(Boolean).join(' · '))
+      setAttendanceDates(data.dates || [])
+      setAttendanceDateLabels(data.dateLabels || [])
+      setAttendanceHolidays([])
+      setAttendanceSummary(null)
+      setAttendanceEmployee(null)
+      setResultsPage(1)
+      return
+    }
+
+    if (attendanceKind === 'extra-hours') {
+      const data = await api(`/api/reports/extra-hours?${params.toString()}`)
+      setRows(data.rows || [])
+      setTotalsByCode({})
+      setRangeLabel(data.range?.label || '')
+      setAttendanceDates(data.dates || [])
+      setAttendanceDateLabels(data.dateLabels || [])
+      setAttendanceHolidays([])
+      setAttendanceSummary(null)
+      setAttendanceEmployee(null)
+      setResultsPage(1)
+      return
+    }
+
+    if (attendanceKind === 'attendance-summary') {
+      const data = await api(`/api/reports/attendance-summary?${params.toString()}`)
+      setRows(data.rows || [])
+      setTotalsByCode({})
+      setRangeLabel(data.range?.label || '')
+      setAttendanceDates([])
+      setAttendanceDateLabels([])
+      setAttendanceHolidays([])
+      setAttendanceSummary(null)
+      setAttendanceEmployee(null)
+      setResultsPage(1)
+      return
+    }
+
+    throw new Error('This attendance report type will be added next.')
   }
 
   async function runVacationReport() {
@@ -1144,7 +1315,7 @@ export default function AttendanceLeaveReportsPage() {
       align: 'right',
       render: (_value, row) => (
         <div className="flex justify-center">
-          {renderAttendanceCell(row.cells?.[date])}
+          {row.isDepartmentTotal ? null : renderAttendanceCell(row.cells?.[date])}
         </div>
       ),
     }))
@@ -1157,7 +1328,9 @@ export default function AttendanceLeaveReportsPage() {
         widthClass: 'w-28 whitespace-nowrap',
         render: (value, row) => (
           <span className="font-medium tabular-nums text-foreground">
-            {value || employeeCodeFromList(row.employeeId, filterMeta.employees)}
+            {row.isDepartmentTotal
+              ? ''
+              : (value || employeeCodeFromList(row.employeeId, filterMeta.employees))}
           </span>
         ),
       },
@@ -1166,7 +1339,11 @@ export default function AttendanceLeaveReportsPage() {
         header: 'Employee Name',
         sortable: true,
         widthClass: 'min-w-[9rem] whitespace-nowrap',
-        render: (name) => <span className="font-medium text-foreground">{name || '—'}</span>,
+        render: (name, row) => (
+          <span className="font-medium text-foreground">
+            {row.isDepartmentTotal ? '' : (name || '—')}
+          </span>
+        ),
       },
       {
         key: 'department',
@@ -1174,7 +1351,11 @@ export default function AttendanceLeaveReportsPage() {
         sortable: true,
         widthClass: 'min-w-[8rem] whitespace-nowrap',
         sortValue: (row) => row.department?.name || '',
-        render: (department) => department?.name || '—',
+        render: (department, row) => (
+          <span className={cn(row.isDepartmentTotal && 'font-semibold text-primary')}>
+            {department?.name || '—'}
+          </span>
+        ),
       },
       ...dayColumns,
       {
@@ -1183,8 +1364,12 @@ export default function AttendanceLeaveReportsPage() {
         sortable: true,
         widthClass: 'min-w-[7rem] whitespace-nowrap',
         align: 'right',
-        render: (value) => (
-          <span className="tabular-nums font-medium text-foreground">
+        render: (value, row) => (
+          <span className={cn(
+            'tabular-nums font-medium text-foreground',
+            row.isDepartmentTotal && 'font-semibold',
+          )}
+          >
             {Number(value ?? 0).toFixed(2)}
           </span>
         ),
@@ -1195,8 +1380,12 @@ export default function AttendanceLeaveReportsPage() {
         sortable: true,
         widthClass: 'min-w-[5.5rem] whitespace-nowrap',
         align: 'right',
-        render: (value) => (
-          <span className="tabular-nums text-foreground">
+        render: (value, row) => (
+          <span className={cn(
+            'tabular-nums text-foreground',
+            row.isDepartmentTotal && 'font-semibold',
+          )}
+          >
             {Number(value ?? 0)}
           </span>
         ),
@@ -1204,17 +1393,221 @@ export default function AttendanceLeaveReportsPage() {
     ]
   }, [attendanceDates, attendanceDateLabels, filterMeta.employees])
 
+  /** Excel layout: Name/Department | Working Hours | Full FTE 1 | FTE */
+  const fteColumns = useMemo(() => {
+    const nameHeader = fteScope === 'employee' ? 'Name' : 'Department'
+    return [
+      {
+        key: 'name',
+        header: nameHeader,
+        sortable: true,
+        render: (name, row) => (
+          <span className={cn(
+            'font-medium text-foreground',
+            (row.isCompanyTotal || row.isDepartmentTotal) && 'font-semibold',
+            row.isDepartmentTotal && 'text-primary',
+          )}
+          >
+            {name || '—'}
+          </span>
+        ),
+      },
+      {
+        key: 'workedHours',
+        header: 'Working Hours',
+        sortable: true,
+        align: 'right',
+        render: (value, row) => (
+          <span className={cn(
+            'tabular-nums text-foreground',
+            (row.isCompanyTotal || row.isDepartmentTotal) && 'font-semibold',
+          )}
+          >
+            {Number(value ?? 0).toFixed(2)}
+          </span>
+        ),
+      },
+      {
+        key: 'fullFte1',
+        header: 'Full FTE 1',
+        sortable: true,
+        align: 'right',
+        render: (value, row) => (
+          <span className={cn(
+            'tabular-nums text-foreground',
+            (row.isCompanyTotal || row.isDepartmentTotal) && 'font-semibold',
+          )}
+          >
+            {Number(value ?? 0).toFixed(0)}
+          </span>
+        ),
+      },
+      {
+        key: 'ftePercent',
+        header: 'FTE',
+        sortable: true,
+        align: 'right',
+        render: (value, row) => (
+          <span className={cn(
+            'tabular-nums font-semibold text-foreground',
+            (row.isCompanyTotal || row.isDepartmentTotal) && 'text-primary',
+          )}
+          >
+            {`${Math.round(Number(value ?? 0))}%`}
+          </span>
+        ),
+      },
+    ]
+  }, [fteScope])
+
+  const attendanceSummaryColumns = useMemo(() => [
+    {
+      key: 'name',
+      header: 'Name',
+      sortable: true,
+      widthClass: 'min-w-[9rem] whitespace-nowrap',
+      render: (name, row) => (
+        <span className={cn('font-medium text-foreground', row.isTotal && 'font-semibold')}>
+          {name || '—'}
+        </span>
+      ),
+    },
+    ...ATTENDANCE_SUMMARY_COLUMNS.map((col) => ({
+      key: col.key,
+      header: col.header,
+      sortable: true,
+      align: 'right',
+      widthClass: 'min-w-[4.5rem] whitespace-nowrap text-center',
+      render: (value, row) => {
+        if (col.key === 'workingHours' || col.key === 'ovHours') {
+          return (
+            <span className={cn('tabular-nums text-foreground', row.isTotal && 'font-semibold')}>
+              {Number(value ?? 0).toFixed(2)}
+            </span>
+          )
+        }
+        return (
+          <span className={cn('tabular-nums text-foreground', row.isTotal && 'font-semibold')}>
+            {Number(value ?? 0)}
+          </span>
+        )
+      },
+    })),
+  ], [])
+
+  const missingPunchColumns = useMemo(() => {
+    const dayColumns = attendanceDates.map((date, index) => ({
+      key: `miss:${date}`,
+      header: attendanceDateLabels[index] || date,
+      sortable: false,
+      widthClass: 'min-w-[8.5rem] whitespace-nowrap text-center',
+      align: 'right',
+      render: (_value, row) => {
+        const cell = row.cells?.[date]
+        if (!cell?.display) return <span className="text-muted"> </span>
+        return (
+          <span className="inline-flex max-w-[9rem] rounded bg-amber-50 px-1.5 py-0.5 text-left text-[11px] font-medium leading-snug text-amber-900">
+            {cell.display}
+          </span>
+        )
+      },
+    }))
+
+    return [
+      {
+        key: 'name',
+        header: 'Name',
+        sortable: true,
+        widthClass: 'min-w-[9rem] whitespace-nowrap',
+        render: (name, row) => (
+          <span className={cn('font-medium text-foreground', row.isTotal && 'font-semibold')}>
+            {row.isTotal ? `${name} (${row.missingCount || 0})` : (name || '—')}
+          </span>
+        ),
+      },
+      ...dayColumns,
+    ]
+  }, [attendanceDates, attendanceDateLabels])
+
+  const extraHoursColumns = useMemo(() => {
+    const dayColumns = attendanceDates.map((date, index) => ({
+      key: `extra:${date}`,
+      header: attendanceDateLabels[index] || date,
+      sortable: false,
+      widthClass: 'min-w-[4.5rem] whitespace-nowrap text-center',
+      align: 'right',
+      render: (_value, row) => {
+        const cell = row.cells?.[date]
+        if (!cell?.display) return <span className="text-muted"> </span>
+        return (
+          <span className={cn('tabular-nums text-foreground', row.isTotal && 'font-semibold')}>
+            {cell.display}
+          </span>
+        )
+      },
+    }))
+
+    return [
+      {
+        key: 'name',
+        header: 'Name',
+        sortable: true,
+        widthClass: 'min-w-[9rem] whitespace-nowrap',
+        render: (name, row) => (
+          <span className={cn('font-medium text-foreground', row.isTotal && 'font-semibold')}>
+            {name || '—'}
+          </span>
+        ),
+      },
+      ...dayColumns,
+      {
+        key: 'workingHours',
+        header: 'Working Hours',
+        sortable: true,
+        align: 'right',
+        widthClass: 'min-w-[7rem] whitespace-nowrap',
+        render: (value, row) => (
+          <span className={cn(
+            'tabular-nums font-semibold text-foreground',
+            row.isTotal && 'text-primary',
+          )}
+          >
+            {Number(value ?? 0).toFixed(1)}
+          </span>
+        ),
+      },
+    ]
+  }, [attendanceDates, attendanceDateLabels])
+
   const activeTableColumns = mode === 'attendance'
-    ? attendanceMatrixColumns
+    ? (isFteAttendanceKind
+      ? fteColumns
+      : attendanceKind === 'missing-punch'
+        ? missingPunchColumns
+        : attendanceKind === 'extra-hours'
+          ? extraHoursColumns
+          : attendanceKind === 'attendance-summary'
+            ? attendanceSummaryColumns
+            : attendanceMatrixColumns)
     : mode === 'leave'
       ? (isBalanceVacationKind ? vacationBalanceColumns : vacationRequestColumns)
       : sheetColumns
 
-  const resultsPageCount = Math.max(1, Math.ceil(rows.length / REPORT_PAGE_SIZE))
+  const dataRows = useMemo(
+    () => rows.filter((row) => !row.isTotal && !row.isCompanyTotal),
+    [rows],
+  )
+  const totalRow = useMemo(
+    () => rows.find((row) => row.isTotal || row.isCompanyTotal) || null,
+    [rows],
+  )
+  const resultsPageCount = Math.max(1, Math.ceil(dataRows.length / REPORT_PAGE_SIZE))
   const pagedRows = useMemo(() => {
     const start = (resultsPage - 1) * REPORT_PAGE_SIZE
-    return rows.slice(start, start + REPORT_PAGE_SIZE)
-  }, [rows, resultsPage])
+    const page = dataRows.slice(start, start + REPORT_PAGE_SIZE)
+    if (totalRow && resultsPage >= resultsPageCount) return [...page, totalRow]
+    return page
+  }, [dataRows, totalRow, resultsPage, resultsPageCount])
 
   useEffect(() => {
     if (resultsPage > resultsPageCount) setResultsPage(resultsPageCount)
@@ -1313,7 +1706,7 @@ export default function AttendanceLeaveReportsPage() {
                         if (item.value === 'leave') {
                           resetLeaveDateFiltersForKind(vacationKind)
                         } else if (item.value === 'attendance') {
-                          setPeriod('week')
+                          setPeriod('month')
                           setCustomFrom(null)
                           setCustomTo(null)
                         } else if (item.value === 'sheet') {
@@ -1376,6 +1769,44 @@ export default function AttendanceLeaveReportsPage() {
                   </div>
                 ) : null}
 
+                {mode === 'attendance' ? (
+                  <div className="rounded-t-xl border-b border-border bg-surface/70 px-4 py-4 sm:px-5">
+                    <div className="max-w-2xl">
+                      <Select
+                        label="Attendance Report Type"
+                        required
+                        value={attendanceKind}
+                        onChange={(value) => {
+                          setAttendanceKind(value)
+                          if (value === 'fte') setFteScope('employee')
+                          setHasRun(false)
+                          setRows([])
+                          setAttendanceDates([])
+                          setAttendanceDateLabels([])
+                          setAttendanceHolidays([])
+                          setError('')
+                        }}
+                        options={attendanceKindOptions.map((item) => ({
+                          value: item.value,
+                          label: item.ready === false ? `${item.label} (soon)` : item.label,
+                        }))}
+                      />
+                      {attendanceKindDescription ? (
+                        <div className="mt-3 flex gap-2.5 rounded-lg border border-primary/15 bg-primary/5 px-3 py-2.5">
+                          <Info
+                            className="mt-0.5 size-4 shrink-0 text-primary"
+                            aria-hidden="true"
+                          />
+                          <p className="text-sm leading-relaxed text-foreground/80">
+                            {attendanceKindDescription}
+                            {!attendanceKindReady ? ' Coming next.' : ''}
+                          </p>
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+
                 <div className="flex flex-col gap-4 px-4 py-4 sm:px-5">
                   <div>
                     <p className="text-xs font-semibold uppercase tracking-wide text-muted">
@@ -1383,7 +1814,8 @@ export default function AttendanceLeaveReportsPage() {
                     </p>
                     <p className="mt-0.5 text-sm text-muted">
                       Narrow the report by date, department, employees
-                      {showVacationTypeFilter ? ', and vacation type' : ''}.
+                      {showVacationTypeFilter ? ', and vacation type' : ''}
+                      {mode === 'attendance' && isFteAttendanceKind ? ', and FTE scope' : ''}.
                     </p>
                   </div>
 
@@ -1391,8 +1823,34 @@ export default function AttendanceLeaveReportsPage() {
                     'grid gap-4 sm:grid-cols-2',
                     mode === 'leave'
                       ? (isLeaveBalancePeriodKind ? 'xl:grid-cols-5' : 'xl:grid-cols-4')
-                      : 'lg:grid-cols-3',
+                      : mode === 'attendance' && isFteAttendanceKind
+                        ? 'xl:grid-cols-4'
+                        : 'lg:grid-cols-3',
                   )}>
+                    {mode === 'attendance' && isFteAttendanceKind ? (
+                      <Select
+                        label="FTE"
+                        required
+                        value={fteScope}
+                        onChange={(value) => {
+                          setFteScope(value)
+                          if (value === 'department') {
+                            // Per Department requires an explicit department selection
+                            setDepartmentIds([])
+                          }
+                          if (value === 'company') {
+                            // Per Company is whole-company — no department filter
+                            setDepartmentIds([])
+                            setEmployeeIds([])
+                          }
+                          setHasRun(false)
+                          setRows([])
+                          setError('')
+                        }}
+                        options={FTE_SCOPE_OPTIONS}
+                      />
+                    ) : null}
+
                     {/* A: Start/End · B/D: as-of · C/E/F: period presets · attendance: time period */}
                     {mode === 'leave' && isLeaveBalancePeriodKind ? (
                       <>
@@ -1450,23 +1908,32 @@ export default function AttendanceLeaveReportsPage() {
                       />
                     ) : null}
 
-                    <MultiSelect
-                      label="Department"
-                      placeholder="All Departments"
-                      options={departmentOptions}
-                      value={departmentIds}
-                      onChange={setDepartmentIds}
-                      showSelectedCards={false}
-                    />
+                    {!(mode === 'attendance' && isFteAttendanceKind && fteScope === 'company') ? (
+                      <MultiSelect
+                        label="Department"
+                        required={mode === 'attendance' && isFteAttendanceKind && fteScope === 'department'}
+                        placeholder={
+                          mode === 'attendance' && isFteAttendanceKind && fteScope === 'department'
+                            ? 'Select department'
+                            : 'All Departments'
+                        }
+                        options={departmentOptions}
+                        value={departmentIds}
+                        onChange={setDepartmentIds}
+                        showSelectedCards={false}
+                      />
+                    ) : null}
 
-                    <MultiSelect
-                      label="Employees"
-                      placeholder="All Employees"
-                      options={employeeOptions}
-                      value={employeeIds}
-                      onChange={setEmployeeIds}
-                      showSelectedCards={false}
-                    />
+                    {!(mode === 'attendance' && isFteAttendanceKind && fteScope === 'company') ? (
+                      <MultiSelect
+                        label="Employees"
+                        placeholder="All Employees"
+                        options={employeeOptions}
+                        value={employeeIds}
+                        onChange={setEmployeeIds}
+                        showSelectedCards={false}
+                      />
+                    ) : null}
 
                     {showVacationTypeFilter ? (
                       <MultiSelect
@@ -1489,7 +1956,11 @@ export default function AttendanceLeaveReportsPage() {
                         : isLeaveSnapshotKind
                           ? `Balances and on-leave status use As of Date (${leaveDateSummaryLabel}).`
                           : `Only leave overlapping ${leaveDateSummaryLabel} will be returned.`)
-                      : `Attendance data will be loaded for ${periodDisplayLabel}.`}
+                      : mode === 'attendance' && isFteAttendanceKind && fteScope === 'department'
+                        ? 'Select at least one department, then generate FTE for that department.'
+                        : mode === 'attendance' && isFteAttendanceKind && fteScope === 'company'
+                          ? `Company-wide FTE for ${periodDisplayLabel} (all departments).`
+                          : `Attendance data will be loaded for ${periodDisplayLabel}.`}
                   </p>
                   <Button
                     type="submit"
@@ -1514,7 +1985,7 @@ export default function AttendanceLeaveReportsPage() {
                 {mode === 'leave'
                   ? vacationKindLabel || 'Vacation & Leaves Report'
                   : mode === 'attendance'
-                    ? 'Attendance Report'
+                    ? attendanceResultsTitle
                     : mode === 'sheet'
                       ? 'Sign In / Sign Out Sheet'
                       : 'Results'}
@@ -1546,13 +2017,27 @@ export default function AttendanceLeaveReportsPage() {
                   `Period: ${periodDisplayLabel}`,
                   `Dept: ${departmentFilterLabel}`,
                   `Employees: ${employeeFilterLabel}`,
-                  ...(mode === 'attendance' || mode === 'sheet'
+                  ...(mode === 'sheet'
+                    || (mode === 'attendance' && attendanceKind === 'sheet-details')
                     ? [
                       attendanceHolidays.length
                         ? `Holidays: ${attendanceHolidays.map((item) => `${item.label} (${item.name})`).join(', ')}`
                         : 'Holidays: none in period',
                     ]
-                    : []),
+                    : mode === 'attendance' && isFteAttendanceKind
+                      ? [
+                        fteScopeLabel,
+                        ...(fteScope === 'company'
+                          ? ['All departments']
+                          : [
+                            fteScope === 'department'
+                              ? `Dept: ${departmentFilterLabel === 'All' ? 'Select required' : departmentFilterLabel}`
+                              : `Dept: ${departmentFilterLabel}`,
+                          ]),
+                        `Standard day: ${standardHours}h`,
+                        'FTE = Working Hours ÷ Full FTE 1',
+                      ]
+                      : []),
                 ]
               ).map((chip) => (
                 <span
@@ -1583,23 +2068,23 @@ export default function AttendanceLeaveReportsPage() {
                   rows={pagedRows}
                   empty={<p className="px-6 py-10 text-sm text-muted">No matching records for these filters.</p>}
                   columns={activeTableColumns}
+                  rowClassName={(row) => (
+                    row.isTotal || row.isCompanyTotal
+                      ? 'bg-[#f3f4f6] text-foreground hover:bg-[#eceef2]'
+                      : undefined
+                  )}
                 />
               )}
               {rows.length > 0 ? (
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <p className="text-sm text-muted">
                     Showing{' '}
-                    {(resultsPage - 1) * REPORT_PAGE_SIZE + 1}
-                    {' '}
-                    to
-                    {' '}
-                    {Math.min(resultsPage * REPORT_PAGE_SIZE, rows.length)}
-                    {' '}
-                    of
-                    {' '}
-                    {rows.length}
+                    {dataRows.length
+                      ? `${(resultsPage - 1) * REPORT_PAGE_SIZE + 1} to ${Math.min(resultsPage * REPORT_PAGE_SIZE, dataRows.length)} of ${dataRows.length}`
+                      : '0'}
                     {' '}
                     records
+                    {totalRow ? ' · totals included' : ''}
                   </p>
                   <Pagination
                     page={resultsPage}
