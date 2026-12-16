@@ -15,10 +15,13 @@ const policyRoutes = require('./routes/policy');
 const usersRoutes = require('./routes/users');
 // Company admin: create / edit / delete named roles
 const rolesRoutes = require('./routes/roles');
+const gradesRoutes = require('./routes/grades');
 // Leave requests: employee → HOD → HR → finance (attachments saved under uploads/)
 const leaveRoutes = require('./routes/leaves');
 // Overtime requests: employee → HOD (or auto-approve); credit from clocked hours later
 const overtimeRoutes = require('./routes/overtime');
+const hrRoutes = require('./routes/hr');
+const migrateHrProfile = require('./utils/migrateHrProfile');
 
 const app = express();
 
@@ -38,9 +41,12 @@ app.use('/api/timeclock', timeclockRoutes);
 app.use('/api/company/policy', policyRoutes);
 app.use('/api/users', usersRoutes); // User management (role assignment)
 app.use('/api/roles', rolesRoutes); // Company role catalog
+app.use('/api/grades', gradesRoutes); // Job designation / hierarchy grades
 app.use('/api/leaves', leaveRoutes);
 app.use('/api/overtime', overtimeRoutes);
 app.use('/api/reports', require('./routes/reports'));
+app.use('/api/hr', hrRoutes);
+app.use('/api/notifications', require('./routes/notifications'));
 
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
@@ -77,6 +83,7 @@ connectDB()
   .then(async () => {
     await seedSuperAdmin();
     await migrateAttendanceCodes();
+    await migrateHrProfile();
     const server = app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
     server.on('error', (err) => {
       console.error(`Failed to listen on port ${PORT}: ${err.message}`);

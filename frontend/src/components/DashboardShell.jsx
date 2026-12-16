@@ -3,11 +3,12 @@
  * Extra Dashboard / Reports links appear when company admin grants them.
  */
 import { useMemo } from 'react'
-import { Building2, CalendarCheck, CalendarDays, ClipboardCheck, Clock3, FileBarChart, History, LayoutDashboard, Shield, Tags, Users } from 'lucide-react'
+import { Bell, Building2, CalendarCheck, CalendarDays, ClipboardCheck, Clock3, FileBarChart, History, LayoutDashboard, Layers, Shield, Tags, Users } from 'lucide-react'
 import { AppShell, Button, Sidebar } from '../design-system'
 import { useAuth } from '../lib/auth'
 import { canAccessDashboard, canAccessReports, dashboardPathFor, reportsPathFor } from '../lib/moduleAccess'
 import { navigate } from '../lib/nav'
+import { NotificationBell } from './NotificationBell'
 
 const ROLE_LABELS = {
   super_admin: 'Super admin',
@@ -28,9 +29,13 @@ const NAV = {
       icon: Users,
       group: 'Company',
       children: [
+        { id: '/company/people', label: 'Dashboard', icon: LayoutDashboard },
         { id: '/company', label: 'Add User', icon: Users },
         { id: '/company/roles', label: 'Roles', icon: Tags },
         { id: '/company/users', label: 'Assign roles', icon: Shield },
+        { id: '/company/grades', label: 'Grades', icon: Layers },
+        { id: '/company/departments', label: 'Departments & Sections', icon: Building2 },
+        { id: '/company/notifications', label: 'HR Notifications', icon: Bell },
       ],
     },
     {
@@ -119,6 +124,7 @@ export function DashboardShell({ title, children }) {
             {user.company?.name ? <p className="truncate text-xs text-muted">{user.company.name}</p> : null}
           </div>
           <div className="ml-auto flex items-center gap-3">
+            {user.role === 'company' ? <NotificationBell /> : null}
             <Button variant="outline" size="sm" onClick={logout}>Log out</Button>
             <span className="hidden items-center gap-2 sm:flex">
               <span className="flex size-8 items-center justify-center rounded-full bg-accent-light text-xs font-semibold text-accent-dark">

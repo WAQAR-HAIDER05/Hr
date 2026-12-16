@@ -11,6 +11,7 @@ const {
   validatePerson,
 } = require('../utils/validators');
 const { ensureCompanyRoles } = require('../utils/companyRoles');
+const { ensureCompanyGrades } = require('../utils/companyGrades');
 
 const router = express.Router();
 
@@ -93,6 +94,7 @@ router.post('/', asyncHandler(async (req, res) => {
     admin.company = company._id;
     await admin.save();
     await ensureCompanyRoles(company._id);
+    await ensureCompanyGrades(company._id);
   } catch (err) {
     if (company) await Company.deleteOne({ _id: company._id });
     if (admin) await User.deleteOne({ _id: admin._id });

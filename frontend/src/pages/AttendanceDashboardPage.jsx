@@ -1,5 +1,5 @@
 /**
- * Attendance dashboard — Month / Week / Year filters, metrics, people lists.
+ * Attendance dashboard — Month / Week / Year metrics for company, HR, HOD (scoped).
  */
 import { useEffect, useMemo, useState } from 'react'
 import {
@@ -219,7 +219,6 @@ export default function AttendanceDashboardPage() {
     if (mode === 'week' && week) params.set('week', week)
     if (mode === 'year' && year) params.set('year', year)
 
-    // Wait until the active picker has a value
     const ready = (mode === 'month' && month)
       || (mode === 'week' && week)
       || (mode === 'year' && year)
@@ -261,7 +260,7 @@ export default function AttendanceDashboardPage() {
     || SNAPSHOT_CARDS.find((item) => item.peopleKey === focus)
 
   return (
-    <DashboardShell title="Attendance dashboard">
+    <DashboardShell title="Dashboard">
       <div className="relative overflow-hidden rounded-3xl border border-border bg-gradient-to-br from-primary-light/40 via-background to-accent-light/30 px-5 py-6 sm:px-8">
         <div className="pointer-events-none absolute -top-16 right-0 size-56 rounded-full bg-primary/10 blur-3xl" />
         <div className="pointer-events-none absolute -bottom-20 left-10 size-48 rounded-full bg-accent/10 blur-3xl" />
@@ -339,7 +338,7 @@ export default function AttendanceDashboardPage() {
       </div>
 
       {error ? <Alert className="mt-6" tone="danger">{error}</Alert> : null}
-      {loading ? <p className="mt-6 text-sm text-muted">Loading dashboard…</p> : null}
+      {loading ? <p className="mt-6 text-sm text-muted">Loading attendance…</p> : null}
 
       {!loading && data ? (
         <div className="mt-6 flex flex-col gap-6">

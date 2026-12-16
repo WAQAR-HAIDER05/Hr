@@ -14,6 +14,10 @@ import AttendancePage from './pages/company/AttendancePage.jsx'
 import PolicyPage from './pages/company/PolicyPage.jsx'
 import UsersPage from './pages/company/UsersPage.jsx'
 import RolesPage from './pages/company/RolesPage.jsx'
+import HrPeopleDashboardPage from './pages/company/HrPeopleDashboardPage.jsx'
+import HrNotificationsPage from './pages/company/HrNotificationsPage.jsx'
+import DepartmentsSectionsPage from './pages/company/DepartmentsSectionsPage.jsx'
+import GradesPage from './pages/company/GradesPage.jsx'
 import LeaveHistoryPage from './pages/company/LeaveHistoryPage.jsx'
 import AttendanceLeaveReportsPage from './pages/company/AttendanceLeaveReportsPage.jsx'
 import EmployeePage from './pages/employee/EmployeePage.jsx'
@@ -34,6 +38,10 @@ function LoadingScreen() {
 /** Paths company admins are allowed to stay on. */
 function companyPathAllowed(path) {
   return path === '/company'
+    || path === '/company/people'
+    || path === '/company/notifications'
+    || path === '/company/departments'
+    || path === '/company/grades'
     || path === '/company/attendance'
     || path === '/company/attendance/dashboard'
     || path === '/company/policy'
@@ -127,6 +135,10 @@ function Router() {
   }
 
   if (user.role === 'company') {
+    if (path === '/company/people') return <HrPeopleDashboardPage />
+    if (path === '/company/notifications') return <HrNotificationsPage />
+    if (path === '/company/departments') return <DepartmentsSectionsPage />
+    if (path === '/company/grades') return <GradesPage />
     if (path === '/company/attendance') return <AttendancePage />
     if (path === '/company/policy') return <PolicyPage />
     if (path === '/company/users') return <UsersPage />

@@ -156,6 +156,14 @@ function validateDepartmentName(name) {
   return { value: cleaned };
 }
 
+function validateSectionName(name) {
+  const cleaned = cleanText(name);
+  if (!cleaned || cleaned.length > 80) {
+    return { error: 'Enter a section name up to 80 characters' };
+  }
+  return { value: cleaned };
+}
+
 function publicDepartment(department) {
   if (!department) return null;
   if (typeof department === 'object' && department._id) {
@@ -212,6 +220,7 @@ function publicLeaveApprovalChain(user) {
 }
 
 function publicUser(user) {
+  const { publicExtendedProfile } = require('./employeeExtendedProfile');
   const companyDoc = user.company && typeof user.company === 'object' && user.company._id
     ? user.company
     : null;
@@ -233,8 +242,56 @@ function publicUser(user) {
     roleLabel: customRole?.name || fallbackRoleLabel,
     customRole,
     jobTitle: user.jobTitle || '',
+    employeeCode: user.employeeCode || '',
+    firstName: user.firstName || '',
+    secondName: user.secondName || '',
+    thirdName: user.thirdName || '',
+    familyName: user.familyName || '',
+    arabicFirstName: user.arabicFirstName || '',
+    arabicSecondName: user.arabicSecondName || '',
+    arabicThirdName: user.arabicThirdName || '',
+    arabicFamilyName: user.arabicFamilyName || '',
+    placeOfBirth: user.placeOfBirth || '',
     gender: user.gender || '',
     hireDate: user.hireDate || null,
+    section: user.section || '',
+    grade: user.grade && typeof user.grade === 'object' && user.grade._id
+      ? {
+        id: String(user.grade._id),
+        name: user.grade.name || '',
+        level: user.grade.level || null,
+      }
+      : user.grade
+        ? { id: String(user.grade), name: '', level: null }
+        : null,
+    employeeType: ['unlimited', 'limited'].includes(user.employeeType)
+      ? 'employee'
+      : (user.employeeType || 'employee'),
+    contractType: user.contractType
+      || (user.employeeType === 'limited' ? 'limited' : 'unlimited'),
+    contractStartDate: user.contractStartDate || null,
+    contractEndDate: user.contractEndDate || null,
+    noticePeriodDays: Number(user.noticePeriodDays) || 90,
+    noticeStartDate: user.noticeStartDate || null,
+    nationality: user.nationality || '',
+    maritalStatus: user.maritalStatus || '',
+    spouseName: user.spouseName || '',
+    spouseFirstName: user.spouseFirstName || '',
+    spouseMiddleName: user.spouseMiddleName || '',
+    spouseFamilyName: user.spouseFamilyName || '',
+    spouseArabicFirstName: user.spouseArabicFirstName || '',
+    spouseArabicMiddleName: user.spouseArabicMiddleName || '',
+    spouseArabicFamilyName: user.spouseArabicFamilyName || '',
+    spouseEmployed: user.spouseEmployed || '',
+    spouseNationalId: user.spouseNationalId || '',
+    spouseSocialSecurityNumber: user.spouseSocialSecurityNumber || '',
+    spouseTaxNumber: user.spouseTaxNumber || '',
+    dependents: Array.isArray(user.dependents)
+      ? user.dependents.map((name) => String(name || '').trim()).filter(Boolean)
+      : [],
+    ...publicExtendedProfile(user),
+    resignedAt: user.resignedAt || null,
+    probationEndDate: user.probationEndDate || null,
     dailyLeaveCost: Number(user.dailyLeaveCost) || 0,
     canAccessDashboard: Boolean(user.canAccessDashboard),
     canAccessReports: Boolean(user.canAccessReports),
@@ -255,6 +312,7 @@ module.exports = {
   validateCompanyName,
   validateCompanyAdminUpdate,
   validateDepartmentName,
+  validateSectionName,
   isISODate,
   todayISO,
   publicUser,

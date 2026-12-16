@@ -133,7 +133,7 @@ export default function RolesPage() {
     <DashboardShell title="Roles">
       <PageHeader
         title="Roles"
-        description="Add roles for your company — for example HOD or Manager — then assign them under Assign roles."
+        description="System Access roles (permissions & approvals) — separate from Grades. Defaults: Employee, Department Admin, Head of Department, HR Admin, HR Manager, Pay Master, Finance Manager, PRO Access. Assign under Assign roles."
       />
       {error ? <Alert className="mt-6" tone="danger">{error}</Alert> : null}
       {notice ? <Alert className="mt-6" tone="success">{notice}</Alert> : null}
@@ -141,7 +141,7 @@ export default function RolesPage() {
       <Card className="mt-6">
         <CardHeader>
           <CardTitle>Create role</CardTitle>
-          <CardDescription>Only a name is needed.</CardDescription>
+          <CardDescription>Optional extras beyond the 8 System Access defaults. Name only — leave/OT routing is inferred until the permission matrix is set.</CardDescription>
         </CardHeader>
         <CardContent>
           <form className="flex flex-col gap-4 sm:flex-row sm:items-end" onSubmit={createRole}>
@@ -186,8 +186,8 @@ export default function RolesPage() {
 
       <Card className="mt-6">
         <CardHeader>
-          <CardTitle>Company roles</CardTitle>
-          <CardDescription>Assign these under Assign roles.</CardDescription>
+          <CardTitle>System Access roles</CardTitle>
+          <CardDescription>Not the same as Grades. Open this page once to seed defaults if missing, then assign under Assign roles.</CardDescription>
         </CardHeader>
         <CardContent className="px-0 pb-0">
           {loading ? <p className="px-5 pb-5 text-sm text-muted">Loading roles…</p> : null}

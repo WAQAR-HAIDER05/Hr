@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const Department = require('../models/Department');
 const User = require('../models/User');
 const { asyncHandler, companyIdOf, requireAuth, requireRole } = require('../middleware/auth');
-const { validateDepartmentName } = require('../utils/validators');
+const { validateDepartmentName, validateSectionName } = require('../utils/validators');
 
 const router = express.Router();
 
@@ -18,11 +18,25 @@ function requireCompany(req, res) {
   return companyId;
 }
 
+/** Section choices for Add User: real sections, or department name when none configured. */
+function sectionOptionsFor(department) {
+  const sections = Array.isArray(department.sections)
+    ? department.sections.map((name) => String(name || '').trim()).filter(Boolean)
+    : [];
+  if (sections.length) return sections;
+  return department.name ? [department.name] : [];
+}
+
 /** Public department payload; includes HOD user id when set. */
 function publicDepartment(department) {
+  const sections = Array.isArray(department.sections)
+    ? department.sections.map((name) => String(name || '').trim()).filter(Boolean)
+    : [];
   return {
     id: String(department._id),
     name: department.name,
+    sections,
+    sectionOptions: sectionOptionsFor(department),
     headId: department.head ? String(department.head) : null,
   };
 }
@@ -119,6 +133,60 @@ router.delete('/:id', asyncHandler(async (req, res) => {
   );
   await department.deleteOne();
   return res.json({ success: true });
+}));
+
+/** Add a section under a department. */
+router.post('/:id/sections', asyncHandler(async (req, res) => {
+  const companyId = requireCompany(req, res);
+  if (!companyId) return;
+
+  const name = validateSectionName(req.body.name);
+  if (name.error) {
+    return res.status(400).json({ success: false, message: name.error });
+  }
+
+  const department = await findOwnedDepartment(companyId, req.params.id);
+  if (!department) {
+    return res.status(404).json({ success: false, message: 'That department could not be found' });
+  }
+
+  const sections = Array.isArray(department.sections) ? [...department.sections] : [];
+  const exists = sections.some((item) => item.toLowerCase() === name.value.toLowerCase());
+  if (exists) {
+    return res.status(409).json({ success: false, message: 'That section name is already in use' });
+  }
+
+  sections.push(name.value);
+  department.sections = sections;
+  await department.save();
+  return res.status(201).json({ success: true, department: publicDepartment(department) });
+}));
+
+/** Remove a section by exact name. */
+router.delete('/:id/sections/:sectionName', asyncHandler(async (req, res) => {
+  const companyId = requireCompany(req, res);
+  if (!companyId) return;
+
+  const department = await findOwnedDepartment(companyId, req.params.id);
+  if (!department) {
+    return res.status(404).json({ success: false, message: 'That department could not be found' });
+  }
+
+  const target = decodeURIComponent(req.params.sectionName || '').trim();
+  if (!target) {
+    return res.status(400).json({ success: false, message: 'Section name is required' });
+  }
+
+  const before = Array.isArray(department.sections) ? department.sections.length : 0;
+  department.sections = (department.sections || []).filter(
+    (item) => String(item).toLowerCase() !== target.toLowerCase(),
+  );
+  if (department.sections.length === before) {
+    return res.status(404).json({ success: false, message: 'That section could not be found' });
+  }
+
+  await department.save();
+  return res.json({ success: true, department: publicDepartment(department) });
 }));
 
 module.exports = router;

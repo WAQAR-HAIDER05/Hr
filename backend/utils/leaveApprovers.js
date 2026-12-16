@@ -30,6 +30,11 @@ function roleLabelOf(user) {
 
 function publicApproverPerson(user) {
   if (!user || !user._id) return null;
+  const department = user.department && typeof user.department === 'object' && user.department._id
+    ? { id: String(user.department._id), name: user.department.name || '' }
+    : user.department
+      ? { id: String(user.department), name: '' }
+      : null;
   return {
     id: String(user._id),
     name: user.name || '',
@@ -37,6 +42,8 @@ function publicApproverPerson(user) {
     role: user.role || '',
     roleLabel: roleLabelOf(user),
     jobTitle: user.jobTitle || '',
+    department,
+    departmentName: department?.name || '',
   };
 }
 
@@ -95,8 +102,9 @@ async function loadStaffMap(companyId, userIds = []) {
     role: { $in: STAFF_ROLES },
     ...(userIds.length ? { _id: { $in: userIds } } : {}),
   })
-    .select('name email role jobTitle customRole')
+    .select('name email role jobTitle customRole department')
     .populate('customRole', 'name')
+    .populate('department', 'name')
     .sort({ name: 1 });
 
   const byId = new Map(users.map((user) => [String(user._id), user]));
@@ -119,8 +127,9 @@ async function resolveLeaveApprovers(employee, companyId) {
         company: companyId,
         role: { $in: STAFF_ROLES },
       })
-        .select('name email role jobTitle customRole')
-        .populate('customRole', 'name');
+        .select('name email role jobTitle customRole department')
+        .populate('customRole', 'name')
+        .populate('department', 'name');
     }
     if (person) chain.push(person);
   }

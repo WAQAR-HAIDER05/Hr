@@ -1,9 +1,20 @@
 const Role = require('../models/Role');
 const User = require('../models/User');
 
-/** Only a default staff role is seeded; admins add HOD, Manager, etc. by name. */
+/**
+ * System Access roles from client meeting.
+ * `kind` drives leave/OT routing until the permission matrix is configured.
+ * HR Admin + HR Manager both map to `hr` (company still allows one active hr user today).
+ */
 const DEFAULT_ROLES = [
   { name: 'Employee', kind: 'employee' },
+  { name: 'Department Admin', kind: 'employee' },
+  { name: 'Head of Department', kind: 'hod' },
+  { name: 'HR Admin', kind: 'hr' },
+  { name: 'HR Manager', kind: 'hr' },
+  { name: 'Pay Master', kind: 'employee' },
+  { name: 'Finance Manager', kind: 'finance' },
+  { name: 'PRO Access', kind: 'employee' },
 ];
 
 const KIND_META = [
@@ -55,7 +66,7 @@ function sortByKindHierarchy(a, b, nameOf = (item) => item?.name || '') {
 
 /**
  * Infer leave/OT routing from the role name so admins never pick a "type".
- * e.g. "HOD" → hod, "HR manager" → hr, "Manager" → employee
+ * e.g. "HOD" → hod, "HR manager" → hr, "PRO Access" → employee
  */
 function inferKindFromName(name) {
   const cleaned = String(name || '').trim().toLowerCase();
@@ -63,6 +74,7 @@ function inferKindFromName(name) {
   if (/\bhod\b|head of department|department head/.test(cleaned)) return 'hod';
   if (/\bhr\b|human resources?/.test(cleaned)) return 'hr';
   if (/\bfinance\b/.test(cleaned)) return 'finance';
+  // Department Admin, Pay Master, PRO → staff kind until permission matrix lands
   return 'employee';
 }
 
@@ -79,15 +91,17 @@ function publicRole(role) {
   };
 }
 
-/** Ensure a company has the starter Employee role (idempotent). */
+/** Ensure all System Access presets exist (idempotent; adds any missing by name). */
 async function ensureCompanyRoles(companyId) {
   const existing = await Role.find({ company: companyId });
-  if (existing.length > 0) {
-    return { roles: existing, created: [] };
-  }
+  const byName = new Map(
+    existing.map((role) => [String(role.name || '').trim().toLowerCase(), role]),
+  );
 
   const created = [];
   for (const preset of DEFAULT_ROLES) {
+    const key = preset.name.toLowerCase();
+    if (byName.has(key)) continue;
     const role = await Role.create({
       company: companyId,
       name: preset.name,
@@ -95,9 +109,11 @@ async function ensureCompanyRoles(companyId) {
       active: true,
     });
     created.push(role);
+    byName.set(key, role);
   }
 
-  return { roles: created, created };
+  const roles = await Role.find({ company: companyId });
+  return { roles, created };
 }
 
 /** Default Employee role for new hires. */
