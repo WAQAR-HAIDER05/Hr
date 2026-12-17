@@ -22,6 +22,14 @@ function asDate(value) {
   return parseISODate(String(value))
 }
 
+function LockFields({ locked, children, className = '' }) {
+  return (
+    <fieldset disabled={locked} className={`m-0 min-w-0 border-0 p-0 ${className}`.trim()}>
+      {children}
+    </fieldset>
+  )
+}
+
 function DocFileField({
   label,
   saved,
@@ -30,6 +38,7 @@ function DocFileField({
   onPick,
   onClear,
   onView,
+  readOnly = false,
 }) {
   const displayName = pendingFile?.name || saved?.name || ''
   const canView = Boolean(saved?.url) && !pendingFile
@@ -38,20 +47,22 @@ function DocFileField({
     <div className="rounded-lg border border-border px-3 py-3">
       <p className="text-sm font-medium text-foreground">{label}</p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <label className="inline-flex cursor-pointer items-center rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground hover:bg-surface">
-          {busy ? 'Uploading…' : displayName ? 'Replace file' : 'Choose file'}
-          <input
-            type="file"
-            accept=".pdf,image/*,.png,.jpg,.jpeg,.webp,.gif"
-            className="hidden"
-            disabled={busy}
-            onChange={(event) => {
-              const file = event.target.files?.[0]
-              if (file) onPick(file)
-              event.target.value = ''
-            }}
-          />
-        </label>
+        {!readOnly ? (
+          <label className="inline-flex cursor-pointer items-center rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground hover:bg-surface">
+            {busy ? 'Uploading…' : displayName ? 'Replace file' : 'Choose file'}
+            <input
+              type="file"
+              accept=".pdf,image/*,.png,.jpg,.jpeg,.webp,.gif"
+              className="hidden"
+              disabled={busy}
+              onChange={(event) => {
+                const file = event.target.files?.[0]
+                if (file) onPick(file)
+                event.target.value = ''
+              }}
+            />
+          </label>
+        ) : null}
         {displayName ? (
           <>
             <span className="text-xs text-muted">
@@ -63,15 +74,17 @@ function DocFileField({
                 View
               </button>
             ) : null}
-            <button type="button" className="text-xs text-danger" onClick={onClear} disabled={busy}>
-              Remove
-            </button>
+            {!readOnly ? (
+              <button type="button" className="text-xs text-danger" onClick={onClear} disabled={busy}>
+                Remove
+              </button>
+            ) : null}
           </>
         ) : (
           <span className="text-xs text-muted">No file selected</span>
         )}
       </div>
-      <p className="mt-1 text-xs text-muted">PDF or image · max 8 MB</p>
+      {!readOnly ? <p className="mt-1 text-xs text-muted">PDF or image · max 8 MB</p> : null}
     </div>
   )
 }
@@ -88,6 +101,7 @@ export function EmployeeProfileExtraSections({
   setPendingDocs,
   onDocumentsUpdated,
   setDocError,
+  readOnly = false,
 }) {
   const nationalityOptions = countryOptions()
   const familyRows = buildFamilyMedicalRows(form)
@@ -95,6 +109,7 @@ export function EmployeeProfileExtraSections({
   const isExpat = form.employeeType === 'expat'
 
   async function handleDocPick(slot, file) {
+    if (readOnly) return
     clearErrors()
     if (setDocError) setDocError('')
     if (employeeId) {
@@ -113,6 +128,7 @@ export function EmployeeProfileExtraSections({
   }
 
   async function handleDocClear(slot) {
+    if (readOnly) return
     clearErrors()
     if (setDocError) setDocError('')
     setPendingDocs((current) => ({ ...current, [slot]: null }))
@@ -150,7 +166,7 @@ export function EmployeeProfileExtraSections({
 
   if (section === 'contact') {
     return (
-      <>
+      <LockFields locked={readOnly} className="flex flex-col gap-3">
         <div className="grid gap-3 sm:grid-cols-2">
           <Input label="Mobile number" value={form.mobileNumber} onChange={update('mobileNumber')} />
           <Input label="Emergency contact number" value={form.emergencyNumber} onChange={update('emergencyNumber')} />
@@ -169,13 +185,13 @@ export function EmployeeProfileExtraSections({
           <Input label="P.O. Box" value={form.poBox} onChange={update('poBox')} />
         </div>
         <p className="text-xs text-muted">Place of birth is on Personal Information.</p>
-      </>
+      </LockFields>
     )
   }
 
   if (section === 'government') {
     return (
-      <div className="grid gap-3 sm:grid-cols-2">
+      <LockFields locked={readOnly} className="grid gap-3 sm:grid-cols-2">
         <Input
           label="Mother first name (Arabic)"
           dir="rtl"
@@ -246,13 +262,13 @@ export function EmployeeProfileExtraSections({
           value={form.ministryOfLaborNumber}
           onChange={update('ministryOfLaborNumber')}
         />
-      </div>
+      </LockFields>
     )
   }
 
   if (section === 'education') {
     return (
-      <div className="grid gap-3 sm:grid-cols-2">
+      <LockFields locked={readOnly} className="grid gap-3 sm:grid-cols-2">
         <Select
           label="Degree"
           value={form.degree}
@@ -270,24 +286,24 @@ export function EmployeeProfileExtraSections({
         />
         <Input label="Graduation year" value={form.graduationYear} onChange={update('graduationYear')} />
         <Input label="Specialization" value={form.specialization} onChange={update('specialization')} />
-      </div>
+      </LockFields>
     )
   }
 
   if (section === 'bank') {
     return (
-      <div className="grid gap-3 sm:grid-cols-2">
+      <LockFields locked={readOnly} className="grid gap-3 sm:grid-cols-2">
         <Input label="Bank" value={form.bankName} onChange={update('bankName')} />
         <Input label="Branch" value={form.bankBranch} onChange={update('bankBranch')} />
         <Input label="IBAN" value={form.iban} onChange={update('iban')} />
         <Input label="Account number" value={form.accountNumber} onChange={update('accountNumber')} />
-      </div>
+      </LockFields>
     )
   }
 
   if (section === 'custodies') {
     return (
-      <div className="grid gap-3 sm:grid-cols-2">
+      <LockFields locked={readOnly} className="grid gap-3 sm:grid-cols-2">
         {CUSTODY_FIELDS.map((item) => (
           <Select
             key={item.key}
@@ -297,13 +313,13 @@ export function EmployeeProfileExtraSections({
             options={CUSTODY_OPTIONS}
           />
         ))}
-      </div>
+      </LockFields>
     )
   }
 
   if (section === 'insurance') {
     return (
-      <div className="flex flex-col gap-4">
+      <LockFields locked={readOnly} className="flex flex-col gap-4">
         <div className="grid gap-3 sm:grid-cols-2">
           <div data-field="lifeInsuranceCovered">
             <Select
@@ -443,35 +459,37 @@ export function EmployeeProfileExtraSections({
         ) : (
           <p className="text-sm text-muted">Family medical options appear when marital status is Married.</p>
         )}
-      </div>
+      </LockFields>
     )
   }
 
   if (section === 'vacation') {
     return (
-      <div data-field="vacationEntitlement">
-        <Select
-          label="Vacation entitlement"
-          value={form.vacationEntitlement}
-          onChange={(value) => {
-            clearErrors()
-            setForm((current) => ({ ...current, vacationEntitlement: value }))
-          }}
-          options={[
-            { value: '14', label: '14 days' },
-            { value: '21', label: '21 days' },
-          ]}
-          placeholder="Select days"
-          hint="< 5 years → 14 · ≥ 5 years or managers → 21 (manual select)"
-          error={errFor('vacationEntitlement')}
-        />
-      </div>
+      <LockFields locked={readOnly}>
+        <div data-field="vacationEntitlement">
+          <Select
+            label="Vacation entitlement"
+            value={form.vacationEntitlement}
+            onChange={(value) => {
+              clearErrors()
+              setForm((current) => ({ ...current, vacationEntitlement: value }))
+            }}
+            options={[
+              { value: '14', label: '14 days' },
+              { value: '21', label: '21 days' },
+            ]}
+            placeholder="Select days"
+            hint="< 5 years → 14 · ≥ 5 years or managers → 21 (manual select)"
+            error={errFor('vacationEntitlement')}
+          />
+        </div>
+      </LockFields>
     )
   }
 
   if (section === 'social') {
     return (
-      <div className="flex flex-col gap-4">
+      <LockFields locked={readOnly} className="flex flex-col gap-4">
         <div className="grid gap-3 sm:grid-cols-2">
           <Input label="Social security number" value={form.socialSecurityNumber} readOnly hint="From Government Information" />
           <Input label="Tax number" value={form.taxNumber} readOnly hint="From Government Information" />
@@ -496,7 +514,7 @@ export function EmployeeProfileExtraSections({
           <p className="text-foreground">Company share (14.25%): <b>{ss.companyShare.toFixed(2)} JOD</b></p>
           <p className="mt-2 text-xs text-muted">Tax deduction formula: pending client.</p>
         </div>
-      </div>
+      </LockFields>
     )
   }
 
@@ -509,7 +527,7 @@ export function EmployeeProfileExtraSections({
       )
     }
     return (
-      <div className="grid gap-3 sm:grid-cols-2">
+      <LockFields locked={readOnly} className="grid gap-3 sm:grid-cols-2">
         <div data-field="visaNumber">
           <Input
             label="Visa number"
@@ -557,7 +575,7 @@ export function EmployeeProfileExtraSections({
         <div className="sm:col-span-2">
           <Input label="Ticket details" value={form.ticketDetails} onChange={update('ticketDetails')} />
         </div>
-      </div>
+      </LockFields>
     )
   }
 
@@ -592,6 +610,7 @@ export function EmployeeProfileExtraSections({
               label={DOC_FIELD_LABELS[key] || key}
               saved={form.documents?.[key]}
               pendingFile={pendingDocs?.[key]}
+              readOnly={readOnly}
               onPick={(file) => { void handleDocPick(key, file) }}
               onClear={() => { void handleDocClear(key) }}
               onView={() => {

@@ -173,12 +173,14 @@ export default function CompanyPage() {
   const [pendingDocs, setPendingDocs] = useState(emptyPendingDocuments)
   const [section, setSection] = useState('personal')
   const [editingEmployeeId, setEditingEmployeeId] = useState('')
+  const [formMode, setFormMode] = useState('create') // create | edit | view
   const [fieldError, setFieldError] = useState(null)
   const [formError, setFormError] = useState('')
   const [notice, setNotice] = useState('')
   const [loadingPeople, setLoadingPeople] = useState(true)
   const [saving, setSaving] = useState(false)
   const nationalityOptions = useMemo(() => countryOptions(), [])
+  const readOnly = formMode === 'view'
 
   useEffect(() => {
     if (!fieldError?.field) return undefined
@@ -440,14 +442,9 @@ export default function CompanyPage() {
     }))
   }
 
-  function startEditEmployee(employee) {
+  function employeeToForm(employee) {
     const legacy = splitLegacyName(employee.name)
-    setEditingEmployeeId(employee.id)
-    setSection('personal')
-    clearErrors()
-    setNotice('')
-    setPendingDocs(emptyPendingDocuments())
-    setForm({
+    return {
       employeeCode: employee.employeeCode || '',
       firstName: employee.firstName || legacy.firstName,
       secondName: employee.secondName || legacy.secondName,
@@ -498,11 +495,31 @@ export default function CompanyPage() {
       passportExpiryDate: employee.passportExpiryDate ? parseISODate(employee.passportExpiryDate) : null,
       visaExpiryDate: employee.visaExpiryDate ? parseISODate(employee.visaExpiryDate) : null,
       workPermitExpiryDate: employee.workPermitExpiryDate ? parseISODate(employee.workPermitExpiryDate) : null,
-    })
+    }
+  }
+
+  function openEmployeeForm(employee, mode) {
+    setEditingEmployeeId(employee.id)
+    setFormMode(mode)
+    setSection('personal')
+    clearErrors()
+    setNotice('')
+    setPendingDocs(emptyPendingDocuments())
+    setForm(employeeToForm(employee))
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  function startViewEmployee(employee) {
+    openEmployeeForm(employee, 'view')
+  }
+
+  function startEditEmployee(employee) {
+    openEmployeeForm(employee, 'edit')
   }
 
   async function cancelEditEmployee() {
     setEditingEmployeeId('')
+    setFormMode('create')
     setSection('personal')
     clearErrors()
     setNotice('')
@@ -526,6 +543,7 @@ export default function CompanyPage() {
 
   async function onSubmit(event) {
     event.preventDefault()
+    if (readOnly) return
     clearErrors()
     setNotice('')
 
@@ -609,6 +627,8 @@ export default function CompanyPage() {
           await syncEmployeeDocuments(newId, pendingDocs)
         }
         setPendingDocs(emptyPendingDocuments())
+        setFormMode('create')
+        setEditingEmployeeId('')
         const code = await loadNextCode()
         setForm(blankForm(roles, code))
         setSection('personal')
@@ -743,10 +763,12 @@ export default function CompanyPage() {
   }
 
   function goNext() {
-    const issue = validateSection(section)
-    if (issue) {
-      showFieldIssue(issue.section, issue.field, issue.message)
-      return
+    if (!readOnly) {
+      const issue = validateSection(section)
+      if (issue) {
+        showFieldIssue(issue.section, issue.field, issue.message)
+        return
+      }
     }
     if (sectionIndex < 0 || sectionIndex >= visibleSections.length - 1) return
     goToSection(visibleSections[sectionIndex + 1].id)
@@ -768,10 +790,12 @@ export default function CompanyPage() {
       <div className="mt-6 flex flex-col gap-6">
         <Card>
           <CardHeader>
-            <CardTitle>{editingEmployeeId ? 'Edit user' : 'Add user'}</CardTitle>
+            <CardTitle>
+              {formMode === 'view' ? 'View user' : editingEmployeeId ? 'Edit user' : 'Add user'}
+            </CardTitle>
             <CardDescription>
-                {editingEmployeeId
-                ? `${form.firstName || 'Employee'} · ${form.employeeCode || 'No ID yet'}`
+              {editingEmployeeId
+                ? `${form.firstName || 'Employee'} · ${form.employeeCode || 'No ID yet'}${formMode === 'view' ? ' · read only' : ''}`
                 : 'Complete each tab, then Save. Expat tab appears only for Expat employees.'}
             </CardDescription>
           </CardHeader>
@@ -802,6 +826,10 @@ export default function CompanyPage() {
               </div>
 
               <div className="flex min-w-0 flex-col gap-4">
+                <fieldset
+                  disabled={readOnly}
+                  className={cn('m-0 flex min-w-0 flex-col gap-4 border-0 p-0', readOnly && 'opacity-95')}
+                >
                 {section === 'personal' ? (
                   <>
                     <Input label="Employee ID" value={form.employeeCode} readOnly hint="Auto-generated" />
@@ -1148,20 +1176,22 @@ export default function CompanyPage() {
                         </Button>
                       </div>
                     </div>
-                    <div data-field="password">
-                      <PasswordInput
-                        label="Password"
-                        required={!editingEmployeeId}
-                        autoComplete="new-password"
-                        error={errFor('password')}
-                        hint={editingEmployeeId ? 'Leave blank to keep the current password' : 'At least 8 characters'}
-                        value={form.password}
-                        onChange={(event) => {
-                          clearErrors()
-                          update('password')(event)
-                        }}
-                      />
-                    </div>
+                    {!readOnly ? (
+                      <div data-field="password">
+                        <PasswordInput
+                          label="Password"
+                          required={!editingEmployeeId}
+                          autoComplete="new-password"
+                          error={errFor('password')}
+                          hint={editingEmployeeId ? 'Leave blank to keep the current password' : 'At least 8 characters'}
+                          value={form.password}
+                          onChange={(event) => {
+                            clearErrors()
+                            update('password')(event)
+                          }}
+                        />
+                      </div>
+                    ) : null}
                   </>
                 ) : null}
 
@@ -1308,6 +1338,7 @@ export default function CompanyPage() {
                   </>
                 ) : null}
 
+                </fieldset>
                 <EmployeeProfileExtraSections
                   section={section}
                   form={form}
@@ -1320,6 +1351,7 @@ export default function CompanyPage() {
                   setPendingDocs={setPendingDocs}
                   onDocumentsUpdated={applyEmployeeDocuments}
                   setDocError={setFormError}
+                  readOnly={readOnly}
                 />
 
                 <div className="flex flex-col gap-3 border-t border-border pt-4">
@@ -1335,11 +1367,26 @@ export default function CompanyPage() {
                     </Button>
                     <div className="flex flex-wrap gap-2">
                       {editingEmployeeId ? (
-                        <Button type="button" variant="ghost" onClick={cancelEditEmployee}>Cancel</Button>
+                        <Button type="button" variant="ghost" onClick={cancelEditEmployee}>
+                          {formMode === 'view' ? 'Close' : 'Cancel'}
+                        </Button>
                       ) : null}
-                      <Button type="submit" loading={saving}>
-                        {editingEmployeeId ? 'Save user' : 'Save user'}
-                      </Button>
+                      {formMode === 'view' ? (
+                        <Button
+                          type="button"
+                          onClick={() => {
+                            const current = employees.find((item) => item.id === editingEmployeeId)
+                            if (current) startEditEmployee(current)
+                            else setFormMode('edit')
+                          }}
+                        >
+                          Edit
+                        </Button>
+                      ) : (
+                        <Button type="submit" loading={saving}>
+                          Save user
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         variant="outline"
@@ -1359,7 +1406,7 @@ export default function CompanyPage() {
         <Card>
           <CardHeader>
             <CardTitle>Users</CardTitle>
-            <CardDescription>Edit to fill bilingual names and nationality for existing staff.</CardDescription>
+            <CardDescription>View the full profile, or Edit to update any tab.</CardDescription>
           </CardHeader>
           <CardContent className="px-0 pb-0">
             <Table
@@ -1422,9 +1469,14 @@ export default function CompanyPage() {
                   header: '',
                   sortable: false,
                   render: (_, row) => (
-                    <Button type="button" size="sm" variant="outline" onClick={() => startEditEmployee(row)}>
-                      Edit
-                    </Button>
+                    <div className="flex flex-wrap gap-2">
+                      <Button type="button" size="sm" variant="ghost" onClick={() => startViewEmployee(row)}>
+                        View
+                      </Button>
+                      <Button type="button" size="sm" variant="outline" onClick={() => startEditEmployee(row)}>
+                        Edit
+                      </Button>
+                    </div>
                   ),
                 },
               ]}
