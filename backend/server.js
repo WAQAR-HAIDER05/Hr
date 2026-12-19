@@ -47,6 +47,8 @@ app.use('/api/overtime', overtimeRoutes);
 app.use('/api/reports', require('./routes/reports'));
 app.use('/api/hr', hrRoutes);
 app.use('/api/notifications', require('./routes/notifications'));
+app.use('/api/income-tax', require('./routes/incomeTax'));
+
 
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);

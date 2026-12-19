@@ -33,7 +33,6 @@ const {
 } = require('../utils/companyRoles');
 const {
   assertLeaveApprovalChain,
-  hasConfiguredChain,
   publicApproverCandidates,
   publicLeaveApproverPeople,
   resolveLeaveApprovers,
@@ -247,21 +246,92 @@ function readFamilyProfile(body = {}) {
   const spouseArabicMiddleName = cleanText(body.spouseArabicMiddleName);
   const spouseArabicFamilyName = cleanText(body.spouseArabicFamilyName);
   const spouseEmployed = cleanText(body.spouseEmployed).toLowerCase();
+  let spouseGender = cleanText(body.spouseGender).toLowerCase();
+  let spouseRelationship = cleanText(body.spouseRelationship).toLowerCase();
   const spouseNationalId = cleanText(body.spouseNationalId);
   const spouseSocialSecurityNumber = cleanText(body.spouseSocialSecurityNumber);
   const spouseTaxNumber = cleanText(body.spouseTaxNumber);
   const legacySpouseName = cleanText(body.spouseName);
   const spouseName = [spouseFirstName, spouseMiddleName, spouseFamilyName].filter(Boolean).join(' ')
     || legacySpouseName;
-  const dependents = Array.isArray(body.dependents)
-    ? body.dependents.map((name) => cleanText(name)).filter(Boolean)
-    : [];
+
+  if (spouseGender && spouseGender !== 'male' && spouseGender !== 'female') {
+    return { error: 'Choose Male or Female for spouse gender' };
+  }
+  if (spouseRelationship && spouseRelationship !== 'husband' && spouseRelationship !== 'wife') {
+    return { error: 'Choose Husband or Wife for spouse relationship' };
+  }
+  if (spouseGender === 'male') spouseRelationship = 'husband';
+  else if (spouseGender === 'female') spouseRelationship = 'wife';
+  else if (spouseRelationship === 'husband') spouseGender = 'male';
+  else if (spouseRelationship === 'wife') spouseGender = 'female';
+
+  const spouseDobRaw = body.spouseDateOfBirth;
+  let spouseDateOfBirth = null;
+  if (spouseDobRaw != null && String(spouseDobRaw).trim() !== '') {
+    const value = String(spouseDobRaw).trim();
+    if (!isISODate(value)) {
+      return { error: 'Enter a valid spouse date of birth' };
+    }
+    const today = new Date();
+    const dob = new Date(`${value}T00:00:00`);
+    const startToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    if (Number.isNaN(dob.getTime()) || dob.getTime() > startToday.getTime()) {
+      return { error: 'Spouse date of birth cannot be in the future' };
+    }
+    spouseDateOfBirth = value;
+  }
+
+  const dependents = [];
+  if (Array.isArray(body.dependents)) {
+    for (const item of body.dependents) {
+      if (typeof item === 'string') {
+        const name = cleanText(item);
+        if (name) dependents.push({ name, gender: '', dateOfBirth: null, relationship: '' });
+        continue;
+      }
+      if (!item || typeof item !== 'object') continue;
+      const name = cleanText(item.name);
+      if (!name) continue;
+      const gender = cleanText(item.gender).toLowerCase();
+      if (gender && gender !== 'male' && gender !== 'female') {
+        return { error: 'Choose Male or Female for each dependent' };
+      }
+      const relationship = cleanText(item.relationship).toLowerCase();
+      const allowedRelationships = new Set([
+        'son', 'daughter', 'father', 'mother', 'other',
+      ]);
+      if (relationship && !allowedRelationships.has(relationship)) {
+        return { error: 'Choose a valid relationship type for each dependent' };
+      }
+      let dateOfBirth = null;
+      if (item.dateOfBirth != null && String(item.dateOfBirth).trim() !== '') {
+        const value = String(item.dateOfBirth).trim();
+        if (!isISODate(value)) {
+          return { error: 'Enter a valid dependent date of birth' };
+        }
+        const today = new Date();
+        const dob = new Date(`${value}T00:00:00`);
+        const startToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+        if (Number.isNaN(dob.getTime()) || dob.getTime() > startToday.getTime()) {
+          return { error: 'Dependent date of birth cannot be in the future' };
+        }
+        dateOfBirth = value;
+      }
+      dependents.push({
+        name,
+        gender: gender === 'male' || gender === 'female' ? gender : '',
+        dateOfBirth,
+        relationship: relationship === 'son' || relationship === 'daughter' ? relationship : '',
+      });
+    }
+  }
 
   if (maritalStatus === 'married' && !spouseFirstName && !spouseName) {
     return { error: 'Enter the spouse first name' };
   }
   if (spouseEmployed && spouseEmployed !== 'yes' && spouseEmployed !== 'no') {
-    return { error: 'Choose Yes or No for spouse employed' };
+    return { error: 'Choose Working or Not Working for spouse working status' };
   }
 
   if (maritalStatus !== 'married') {
@@ -276,6 +346,9 @@ function readFamilyProfile(body = {}) {
         spouseArabicMiddleName: '',
         spouseArabicFamilyName: '',
         spouseEmployed: '',
+        spouseGender: '',
+        spouseRelationship: '',
+        spouseDateOfBirth: null,
         spouseNationalId: '',
         spouseSocialSecurityNumber: '',
         spouseTaxNumber: '',
@@ -295,6 +368,11 @@ function readFamilyProfile(body = {}) {
       spouseArabicMiddleName,
       spouseArabicFamilyName,
       spouseEmployed: spouseEmployed === 'yes' || spouseEmployed === 'no' ? spouseEmployed : '',
+      spouseGender: spouseGender === 'male' || spouseGender === 'female' ? spouseGender : '',
+      spouseRelationship: spouseRelationship === 'husband' || spouseRelationship === 'wife'
+        ? spouseRelationship
+        : '',
+      spouseDateOfBirth,
       spouseNationalId,
       spouseSocialSecurityNumber,
       spouseTaxNumber,
@@ -488,13 +566,16 @@ router.post('/', asyncHandler(async (req, res) => {
     return res.status(409).json({ success: false, message: 'That email is already in use' });
   }
 
+  // Leave approvers remain in the data model / leave workflows, but are optional
+  // on the employee profile UI (field is hidden per latest meeting).
   const incoming = chainBodyOf(req);
-  if (incoming == null) {
-    return res.status(400).json({ success: false, message: 'Add at least one leave approver' });
-  }
-  const approvers = await assertLeaveApprovalChain(companyId, incoming);
-  if (approvers.error) {
-    return res.status(400).json({ success: false, message: approvers.error });
+  let leaveApprovalChain = [];
+  if (Array.isArray(incoming) && incoming.filter(Boolean).length > 0) {
+    const approvers = await assertLeaveApprovalChain(companyId, incoming);
+    if (approvers.error) {
+      return res.status(400).json({ success: false, message: approvers.error });
+    }
+    leaveApprovalChain = approvers.value;
   }
 
   const roleResolved = await resolveStaffRole(companyId, req.body.roleId, department);
@@ -547,12 +628,15 @@ router.post('/', asyncHandler(async (req, res) => {
     spouseArabicMiddleName: family.value.spouseArabicMiddleName,
     spouseArabicFamilyName: family.value.spouseArabicFamilyName,
     spouseEmployed: family.value.spouseEmployed,
+    spouseGender: family.value.spouseGender,
+    spouseRelationship: family.value.spouseRelationship,
+    spouseDateOfBirth: family.value.spouseDateOfBirth,
     spouseNationalId: family.value.spouseNationalId,
     spouseSocialSecurityNumber: family.value.spouseSocialSecurityNumber,
     spouseTaxNumber: family.value.spouseTaxNumber,
     dependents: family.value.dependents,
     ...extended.value,
-    leaveApprovalChain: approvers.value,
+    leaveApprovalChain,
     leaveApprovers: { hod: null, hr: null, finance: null },
   });
   if (department) employee.department = department;
@@ -665,19 +749,23 @@ router.patch('/:id', asyncHandler(async (req, res) => {
     }
   }
 
+  // Preserve existing leave-approver chains when omitted; allow empty when UI hides the field.
   const incoming = chainBodyOf(req);
-  if (incoming == null && !hasConfiguredChain(employee)) {
-    return res.status(400).json({ success: false, message: 'Add at least one leave approver' });
-  }
   if (incoming != null) {
-    const approvers = await assertLeaveApprovalChain(companyId, incoming, {
-      excludeUserId: employee._id,
-    });
-    if (approvers.error) {
-      return res.status(400).json({ success: false, message: approvers.error });
+    const filtered = incoming.filter(Boolean);
+    if (filtered.length === 0) {
+      employee.leaveApprovalChain = [];
+      employee.leaveApprovers = { hod: null, hr: null, finance: null };
+    } else {
+      const approvers = await assertLeaveApprovalChain(companyId, filtered, {
+        excludeUserId: employee._id,
+      });
+      if (approvers.error) {
+        return res.status(400).json({ success: false, message: approvers.error });
+      }
+      employee.leaveApprovalChain = approvers.value;
+      employee.leaveApprovers = { hod: null, hr: null, finance: null };
     }
-    employee.leaveApprovalChain = approvers.value;
-    employee.leaveApprovers = { hod: null, hr: null, finance: null };
   }
 
   applyNameProfile(employee, profile.value);
@@ -709,6 +797,9 @@ router.patch('/:id', asyncHandler(async (req, res) => {
   employee.spouseArabicMiddleName = family.value.spouseArabicMiddleName;
   employee.spouseArabicFamilyName = family.value.spouseArabicFamilyName;
   employee.spouseEmployed = family.value.spouseEmployed;
+  employee.spouseGender = family.value.spouseGender;
+  employee.spouseRelationship = family.value.spouseRelationship;
+  employee.spouseDateOfBirth = family.value.spouseDateOfBirth;
   employee.spouseNationalId = family.value.spouseNationalId;
   employee.spouseSocialSecurityNumber = family.value.spouseSocialSecurityNumber;
   employee.spouseTaxNumber = family.value.spouseTaxNumber;

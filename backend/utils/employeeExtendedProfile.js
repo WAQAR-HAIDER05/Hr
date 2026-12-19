@@ -110,6 +110,14 @@ function readExtendedProfile(body = {}, { employeeType = 'employee', maritalStat
 
   const dateOfBirth = optionalISO(body.dateOfBirth, 'date of birth');
   if (dateOfBirth.error) return dateOfBirth;
+  if (dateOfBirth.value) {
+    const today = new Date();
+    const dob = new Date(`${dateOfBirth.value}T00:00:00`);
+    const startToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    if (Number.isNaN(dob.getTime()) || dob.getTime() > startToday.getTime()) {
+      return { error: 'Date of birth cannot be in the future' };
+    }
+  }
   const noCriminalRecordDate = optionalISO(body.noCriminalRecordDate, 'no-criminal-record date');
   if (noCriminalRecordDate.error) return noCriminalRecordDate;
   const passportIssueDate = optionalISO(body.passportIssueDate, 'passport issue date');
@@ -181,7 +189,23 @@ function readExtendedProfile(body = {}, { employeeType = 'employee', maritalStat
       basicSalary: num(body.basicSalary),
       fixedTransportation: num(body.fixedTransportation),
       fixedHousing: num(body.fixedHousing),
+      mobileAllowance: num(body.mobileAllowance),
+      educationAllowance: num(body.educationAllowance),
       otherFixedAllowances: num(body.otherFixedAllowances),
+      taxYearKey: cleanText(body.taxYearKey) || '2026-12',
+      taxpayerStatus: ['individual', 'supporter'].includes(cleanText(body.taxpayerStatus).toLowerCase())
+        ? cleanText(body.taxpayerStatus).toLowerCase()
+        : '',
+      taxMonths: (() => {
+        const months = Number(body.taxMonths);
+        if (!Number.isInteger(months) || months < 1 || months > 12) return 12;
+        return months;
+      })(),
+      claimAdditionalExemptions: YES_NO.has(cleanText(body.claimAdditionalExemptions).toLowerCase())
+        ? cleanText(body.claimAdditionalExemptions).toLowerCase()
+        : '',
+      eligibleExpenseAmount: num(body.eligibleExpenseAmount),
+      taxAdditionalEarnings: num(body.taxAdditionalEarnings),
       visaNumber: isExpat ? cleanText(body.visaNumber) : '',
       visaExpiryDate: isExpat ? (visaExpiryDate || null) : null,
       workPermitNumber: isExpat ? cleanText(body.workPermitNumber) : '',
@@ -204,7 +228,9 @@ function applyExtendedProfile(employee, profile) {
     'lifeInsuranceCovered', 'lifeInsuranceClass',
     'medicalInsuranceCovered', 'medicalInsuranceClass', 'medicalCompanyCoverage', 'medicalInsuranceNumber',
     'vacationEntitlement',
-    'basicSalary', 'fixedTransportation', 'fixedHousing', 'otherFixedAllowances',
+    'basicSalary', 'fixedTransportation', 'fixedHousing', 'mobileAllowance', 'educationAllowance', 'otherFixedAllowances',
+    'taxYearKey', 'taxpayerStatus', 'taxMonths', 'claimAdditionalExemptions', 'eligibleExpenseAmount',
+    'taxAdditionalEarnings',
     'visaNumber', 'visaExpiryDate', 'workPermitNumber', 'workPermitExpiryDate', 'ticketDetails',
   ];
   for (const key of keys) {
@@ -311,7 +337,15 @@ function publicExtendedProfile(user) {
     basicSalary: Number(user.basicSalary) || 0,
     fixedTransportation: Number(user.fixedTransportation) || 0,
     fixedHousing: Number(user.fixedHousing) || 0,
+    mobileAllowance: Number(user.mobileAllowance) || 0,
+    educationAllowance: Number(user.educationAllowance) || 0,
     otherFixedAllowances: Number(user.otherFixedAllowances) || 0,
+    taxYearKey: user.taxYearKey === '2020-2021' ? '2026-12' : (user.taxYearKey || '2026-12'),
+    taxpayerStatus: user.taxpayerStatus || '',
+    taxMonths: Number(user.taxMonths) || 12,
+    claimAdditionalExemptions: user.claimAdditionalExemptions || '',
+    eligibleExpenseAmount: Number(user.eligibleExpenseAmount) || 0,
+    taxAdditionalEarnings: Number(user.taxAdditionalEarnings) || 0,
     visaNumber: user.visaNumber || '',
     visaExpiryDate: user.visaExpiryDate || null,
     workPermitNumber: user.workPermitNumber || '',

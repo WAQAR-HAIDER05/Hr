@@ -33,6 +33,133 @@ export const YES_NO_OPTIONS = [
   { value: 'no', label: 'No' },
 ]
 
+export const WORKING_STATUS_OPTIONS = [
+  { value: 'yes', label: 'Working' },
+  { value: 'no', label: 'Not Working' },
+]
+
+export const GENDER_OPTIONS = [
+  { value: 'male', label: 'Male' },
+  { value: 'female', label: 'Female' },
+]
+
+export const SPOUSE_RELATIONSHIP_OPTIONS = [
+  { value: 'husband', label: 'Husband' },
+  { value: 'wife', label: 'Wife' },
+]
+
+export const DEPENDENT_RELATIONSHIP_OPTIONS = [
+  { value: 'son', label: 'Son' },
+  { value: 'daughter', label: 'Daughter' },
+  { value: 'father', label: 'Father' },
+  { value: 'mother', label: 'Mother' },
+  { value: 'other', label: 'Other' },
+]
+
+export const DEPENDENT_RELATIONSHIP_VALUES = new Set(
+  DEPENDENT_RELATIONSHIP_OPTIONS.map((item) => item.value),
+)
+
+export function dependentRelationshipLabel(value) {
+  return DEPENDENT_RELATIONSHIP_OPTIONS.find((item) => item.value === value)?.label || '—'
+}
+
+export const SS_MAX_APPLICABLE_WAGE = 3733
+export const SS_EMPLOYEE_RATE = 0.075
+export const SS_COMPANY_RATE = 0.1425
+
+export function emptyDependent() {
+  return {
+    name: '',
+    gender: '',
+    dateOfBirth: null,
+    relationship: '',
+  }
+}
+
+export function normalizeDependent(item) {
+  if (typeof item === 'string') {
+    return {
+      name: String(item || '').trim(),
+      gender: '',
+      dateOfBirth: null,
+      relationship: '',
+    }
+  }
+  if (!item || typeof item !== 'object') return emptyDependent()
+  const gender = item.gender === 'male' || item.gender === 'female' ? item.gender : ''
+  const relationship = DEPENDENT_RELATIONSHIP_VALUES.has(item.relationship)
+    ? item.relationship
+    : ''
+  return {
+    name: String(item.name || '').trim(),
+    gender,
+    dateOfBirth: item.dateOfBirth || null,
+    relationship,
+  }
+}
+
+export function normalizeDependents(list) {
+  if (!Array.isArray(list)) return []
+  return list.map(normalizeDependent)
+}
+
+/** Completed years from a date of birth; empty when missing/invalid. Not stored. */
+export function ageFromDate(value, today = new Date()) {
+  if (!value) return ''
+  const dob = value instanceof Date ? value : new Date(String(value))
+  if (Number.isNaN(dob.getTime())) return ''
+  let age = today.getFullYear() - dob.getFullYear()
+  const monthDiff = today.getMonth() - dob.getMonth()
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < dob.getDate())) age -= 1
+  if (age < 0) return ''
+  return String(age)
+}
+
+export function isFutureDate(value, today = new Date()) {
+  if (!value) return false
+  const date = value instanceof Date ? value : new Date(String(value))
+  if (Number.isNaN(date.getTime())) return false
+  const startToday = new Date(today.getFullYear(), today.getMonth(), today.getDate())
+  const startDate = new Date(date.getFullYear(), date.getMonth(), date.getDate())
+  return startDate.getTime() > startToday.getTime()
+}
+
+export function formatJod(amount) {
+  const n = Math.max(0, Number(amount) || 0)
+  return `${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} JOD`
+}
+
+export function salaryTotals(form) {
+  const basic = Math.max(0, Number(form.basicSalary) || 0)
+  const transport = Math.max(0, Number(form.fixedTransportation) || 0)
+  const housing = Math.max(0, Number(form.fixedHousing) || 0)
+  const mobile = Math.max(0, Number(form.mobileAllowance) || 0)
+  const education = Math.max(0, Number(form.educationAllowance) || 0)
+  const totalAllowances = transport + housing + mobile + education
+  return {
+    basic,
+    transport,
+    housing,
+    mobile,
+    education,
+    totalAllowances,
+    totalIncome: basic + totalAllowances,
+  }
+}
+
+export function spouseRelationshipForGender(gender) {
+  if (gender === 'male') return 'husband'
+  if (gender === 'female') return 'wife'
+  return ''
+}
+
+export function spouseGenderForRelationship(relationship) {
+  if (relationship === 'husband') return 'male'
+  if (relationship === 'wife') return 'female'
+  return ''
+}
+
 export const LIFE_CLASS_OPTIONS = [
   { value: 'A', label: 'Class A' },
   { value: 'B', label: 'Class B' },
@@ -202,7 +329,15 @@ export const extendedEmptyFields = {
   basicSalary: '0',
   fixedTransportation: '0',
   fixedHousing: '0',
+  mobileAllowance: '0',
+  educationAllowance: '0',
   otherFixedAllowances: '0',
+  taxYearKey: '2026-12',
+  taxpayerStatus: '',
+  taxMonths: '12',
+  claimAdditionalExemptions: '',
+  eligibleExpenseAmount: '0',
+  taxAdditionalEarnings: '0',
   visaNumber: '',
   visaExpiryDate: null,
   workPermitNumber: '',
@@ -227,14 +362,14 @@ export function buildFamilyMedicalRows(form) {
       companyCoverage: existing?.companyCoverage || '',
     })
   }
-  ;(form.dependents || []).forEach((name, index) => {
-    const trimmed = String(name || '').trim()
-    if (!trimmed) return
+  ;(form.dependents || []).forEach((item, index) => {
+    const dep = normalizeDependent(item)
+    if (!dep.name) return
     const key = `dependent-${index}`
     const existing = (form.familyMedical || []).find((row) => row.key === key)
     rows.push({
       key,
-      name: trimmed,
+      name: dep.name,
       covered: existing?.covered || '',
       class: existing?.class || '',
       companyCoverage: existing?.companyCoverage || '',
@@ -244,17 +379,25 @@ export function buildFamilyMedicalRows(form) {
 }
 
 export function socialSecurityCalc(form) {
-  const basic = Math.max(0, Number(form.basicSalary) || 0)
-  const transport = Math.max(0, Number(form.fixedTransportation) || 0)
-  const housing = Math.max(0, Number(form.fixedHousing) || 0)
-  const other = Math.max(0, Number(form.otherFixedAllowances) || 0)
-  const total = basic + transport + housing + other
-  const capped = Math.min(3733, total)
+  const { basic, transport, housing, education } = salaryTotals(form)
+  // Mobile allowance SS eligibility pending client confirmation — excluded for now.
+  const eligibleAllowances = transport + housing + education
+  const applicable = basic + eligibleAllowances
+  const capped = Math.min(SS_MAX_APPLICABLE_WAGE, applicable)
+  const employeeShare = capped * SS_EMPLOYEE_RATE
+  const companyShare = capped * SS_COMPANY_RATE
   return {
-    total,
+    basic,
+    eligibleAllowances,
+    applicable,
+    total: applicable,
+    maxWage: SS_MAX_APPLICABLE_WAGE,
     capped,
-    employeeShare: capped * 0.0725,
-    companyShare: capped * 0.1425,
+    employeeRate: SS_EMPLOYEE_RATE,
+    companyRate: SS_COMPANY_RATE,
+    employeeShare,
+    companyShare,
+    totalContribution: employeeShare + companyShare,
   }
 }
 
@@ -314,7 +457,15 @@ export function pickExtendedFromEmployee(employee) {
     basicSalary: String(employee.basicSalary ?? 0),
     fixedTransportation: String(employee.fixedTransportation ?? 0),
     fixedHousing: String(employee.fixedHousing ?? 0),
+    mobileAllowance: String(employee.mobileAllowance ?? 0),
+    educationAllowance: String(employee.educationAllowance ?? 0),
     otherFixedAllowances: String(employee.otherFixedAllowances ?? 0),
+    taxYearKey: employee.taxYearKey === '2020-2021' ? '2026-12' : (employee.taxYearKey || '2026-12'),
+    taxpayerStatus: employee.taxpayerStatus || '',
+    taxMonths: String(employee.taxMonths ?? 12),
+    claimAdditionalExemptions: employee.claimAdditionalExemptions || '',
+    eligibleExpenseAmount: String(employee.eligibleExpenseAmount ?? 0),
+    taxAdditionalEarnings: String(employee.taxAdditionalEarnings ?? 0),
     visaNumber: employee.visaNumber || '',
     visaExpiryDate: employee.visaExpiryDate || null,
     workPermitNumber: employee.workPermitNumber || '',
@@ -376,7 +527,15 @@ export function extendedBodyFromForm(form) {
     basicSalary: Number(form.basicSalary) || 0,
     fixedTransportation: Number(form.fixedTransportation) || 0,
     fixedHousing: Number(form.fixedHousing) || 0,
+    mobileAllowance: Number(form.mobileAllowance) || 0,
+    educationAllowance: Number(form.educationAllowance) || 0,
     otherFixedAllowances: Number(form.otherFixedAllowances) || 0,
+    taxYearKey: form.taxYearKey || '2026-12',
+    taxpayerStatus: form.taxpayerStatus || '',
+    taxMonths: Number(form.taxMonths) || 12,
+    claimAdditionalExemptions: form.claimAdditionalExemptions || '',
+    eligibleExpenseAmount: Number(form.eligibleExpenseAmount) || 0,
+    taxAdditionalEarnings: Number(form.taxAdditionalEarnings) || 0,
     visaNumber: form.visaNumber,
     visaExpiryDate: form.visaExpiryDate,
     workPermitNumber: form.workPermitNumber,

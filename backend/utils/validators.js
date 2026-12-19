@@ -283,11 +283,34 @@ function publicUser(user) {
     spouseArabicMiddleName: user.spouseArabicMiddleName || '',
     spouseArabicFamilyName: user.spouseArabicFamilyName || '',
     spouseEmployed: user.spouseEmployed || '',
+    spouseGender: user.spouseGender || '',
+    spouseRelationship: user.spouseRelationship || '',
+    spouseDateOfBirth: user.spouseDateOfBirth || null,
     spouseNationalId: user.spouseNationalId || '',
     spouseSocialSecurityNumber: user.spouseSocialSecurityNumber || '',
     spouseTaxNumber: user.spouseTaxNumber || '',
     dependents: Array.isArray(user.dependents)
-      ? user.dependents.map((name) => String(name || '').trim()).filter(Boolean)
+      ? user.dependents.map((item) => {
+        if (typeof item === 'string') {
+          const name = String(item || '').trim();
+          return name
+            ? { name, gender: '', dateOfBirth: null, relationship: '' }
+            : null;
+        }
+        if (!item || typeof item !== 'object') return null;
+        const name = String(item.name || '').trim();
+        if (!name) return null;
+        return {
+          name,
+          gender: item.gender === 'male' || item.gender === 'female' ? item.gender : '',
+          dateOfBirth: item.dateOfBirth || null,
+          relationship: [
+            'son', 'daughter', 'father', 'mother', 'other',
+          ].includes(item.relationship)
+            ? item.relationship
+            : '',
+        };
+      }).filter(Boolean)
       : [],
     ...publicExtendedProfile(user),
     resignedAt: user.resignedAt || null,

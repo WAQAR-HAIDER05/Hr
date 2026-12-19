@@ -7,13 +7,25 @@ import { countryOptions } from '../../lib/countries'
 import { DashboardShell } from '../../components/DashboardShell'
 import { EmployeeProfileExtraSections } from './EmployeeProfileExtraSections'
 import {
+  ageFromDate,
   BLOOD_TYPE_OPTIONS,
+  DEPENDENT_RELATIONSHIP_OPTIONS,
   DISABILITY_TYPE_OPTIONS,
+  emptyDependent,
   emptyPendingDocuments,
   extendedBodyFromForm,
   extendedEmptyFields,
+  formatJod,
+  GENDER_OPTIONS,
+  isFutureDate,
+  normalizeDependents,
   pickExtendedFromEmployee,
+  salaryTotals,
+  SPOUSE_RELATIONSHIP_OPTIONS,
+  spouseGenderForRelationship,
+  spouseRelationshipForGender,
   syncEmployeeDocuments,
+  WORKING_STATUS_OPTIONS,
   YES_NO_OPTIONS,
 } from './employeeProfileExtras'
 
@@ -28,7 +40,8 @@ const PROFILE_SECTIONS = [
   { id: 'custodies', label: 'Custodies' },
   { id: 'insurance', label: 'Insurance' },
   { id: 'vacation', label: 'Vacation Entitlement' },
-  { id: 'social', label: 'Social Security & Tax' },
+  { id: 'social', label: 'Social Security' },
+  { id: 'incomeTax', label: 'Income Tax' },
   { id: 'expat', label: 'Expatriate Information' },
   { id: 'documents', label: 'Employee Documents' },
 ]
@@ -71,6 +84,9 @@ const emptyForm = {
   spouseArabicMiddleName: '',
   spouseArabicFamilyName: '',
   spouseEmployed: '',
+  spouseGender: '',
+  spouseRelationship: '',
+  spouseDateOfBirth: null,
   spouseNationalId: '',
   spouseSocialSecurityNumber: '',
   spouseTaxNumber: '',
@@ -484,10 +500,16 @@ export default function CompanyPage() {
       spouseArabicMiddleName: employee.spouseArabicMiddleName || '',
       spouseArabicFamilyName: employee.spouseArabicFamilyName || '',
       spouseEmployed: employee.spouseEmployed || '',
+      spouseGender: employee.spouseGender || '',
+      spouseRelationship: employee.spouseRelationship || '',
+      spouseDateOfBirth: employee.spouseDateOfBirth ? parseISODate(employee.spouseDateOfBirth) : null,
       spouseNationalId: employee.spouseNationalId || '',
       spouseSocialSecurityNumber: employee.spouseSocialSecurityNumber || '',
       spouseTaxNumber: employee.spouseTaxNumber || '',
-      dependents: Array.isArray(employee.dependents) ? employee.dependents.map(String) : [],
+      dependents: normalizeDependents(employee.dependents).map((dep) => ({
+        ...dep,
+        dateOfBirth: dep.dateOfBirth ? parseISODate(dep.dateOfBirth) : null,
+      })),
       ...pickExtendedFromEmployee(employee),
       dateOfBirth: employee.dateOfBirth ? parseISODate(employee.dateOfBirth) : null,
       noCriminalRecordDate: employee.noCriminalRecordDate ? parseISODate(employee.noCriminalRecordDate) : null,
@@ -584,7 +606,7 @@ export default function CompanyPage() {
         gender: form.gender,
         hireDate: form.hireDate ? toISODate(form.hireDate) : null,
         dailyLeaveCost: Number(form.dailyLeaveCost) || 0,
-        leaveApprovalChain: chain,
+        leaveApprovalChain: form.leaveApprovalChain.map((id) => String(id || '').trim()).filter(Boolean),
         maritalStatus: form.maritalStatus,
         spouseName: [form.spouseFirstName, form.spouseMiddleName, form.spouseFamilyName].filter(Boolean).join(' '),
         spouseFirstName: form.spouseFirstName,
@@ -594,10 +616,18 @@ export default function CompanyPage() {
         spouseArabicMiddleName: form.spouseArabicMiddleName,
         spouseArabicFamilyName: form.spouseArabicFamilyName,
         spouseEmployed: form.spouseEmployed,
+        spouseGender: form.spouseGender,
+        spouseRelationship: form.spouseRelationship,
+        spouseDateOfBirth: form.spouseDateOfBirth ? toISODate(form.spouseDateOfBirth) : null,
         spouseNationalId: form.spouseNationalId,
         spouseSocialSecurityNumber: form.spouseSocialSecurityNumber,
         spouseTaxNumber: form.spouseTaxNumber,
-        dependents: form.maritalStatus === 'married' ? form.dependents : [],
+        dependents: form.maritalStatus === 'married'
+          ? normalizeDependents(form.dependents).map((dep) => ({
+            ...dep,
+            dateOfBirth: dep.dateOfBirth ? toISODate(dep.dateOfBirth) : null,
+          })).filter((dep) => dep.name)
+          : [],
         ...extendedBodyFromForm({
           ...form,
           dateOfBirth: form.dateOfBirth ? toISODate(form.dateOfBirth) : null,
@@ -670,6 +700,9 @@ export default function CompanyPage() {
       if (!form.gender) {
         return { section: 'personal', field: 'gender', message: 'Select gender.' }
       }
+      if (form.dateOfBirth && isFutureDate(form.dateOfBirth)) {
+        return { section: 'personal', field: 'dateOfBirth', message: 'Date of birth cannot be in the future.' }
+      }
       if (form.hasDisability && !form.disabilityType) {
         return { section: 'personal', field: 'disabilityType', message: 'Choose a disability type.' }
       }
@@ -694,9 +727,12 @@ export default function CompanyPage() {
       if (form.departmentId && !form.section) {
         return { section: 'employment', field: 'section', message: 'Select a section for the department.' }
       }
-      const chain = form.leaveApprovalChain.map((id) => String(id || '').trim()).filter(Boolean)
-      if (chain.length === 0) {
-        return { section: 'employment', field: 'leaveApprovers', message: 'Add at least one leave approver.' }
+      if (Number(form.basicSalary) < 0
+        || Number(form.fixedTransportation) < 0
+        || Number(form.fixedHousing) < 0
+        || Number(form.mobileAllowance) < 0
+        || Number(form.educationAllowance) < 0) {
+        return { section: 'employment', field: 'basicSalary', message: 'Salary and allowances cannot be negative.' }
       }
       if (!editingEmployeeId && !form.password) {
         return { section: 'employment', field: 'password', message: 'Enter a password.' }
@@ -712,6 +748,16 @@ export default function CompanyPage() {
       }
       if (form.maritalStatus === 'married' && !form.spouseFirstName.trim()) {
         return { section: 'family', field: 'spouseFirstName', message: 'Enter the spouse first name.' }
+      }
+      if (form.maritalStatus === 'married' && form.spouseDateOfBirth && isFutureDate(form.spouseDateOfBirth)) {
+        return { section: 'family', field: 'spouseDateOfBirth', message: 'Spouse date of birth cannot be in the future.' }
+      }
+      if (form.maritalStatus === 'married') {
+        for (const dep of form.dependents || []) {
+          if (dep?.dateOfBirth && isFutureDate(dep.dateOfBirth)) {
+            return { section: 'family', field: 'dependents', message: 'Dependent date of birth cannot be in the future.' }
+          }
+        }
       }
       return null
     }
@@ -914,14 +960,28 @@ export default function CompanyPage() {
                           ]}
                         />
                       </div>
-                      <DatePicker
-                        label="Date of birth"
-                        value={form.dateOfBirth}
-                        onChange={(value) => {
-                          clearErrors()
-                          setForm((current) => ({ ...current, dateOfBirth: value }))
-                        }}
-                        hint="Used for birthday reminders on the dashboard"
+                      <div data-field="dateOfBirth">
+                        <DatePicker
+                          label="Date of birth"
+                          value={form.dateOfBirth}
+                          error={errFor('dateOfBirth')}
+                          onChange={(value) => {
+                            clearErrors()
+                            if (value && isFutureDate(value)) {
+                              setForm((current) => ({ ...current, dateOfBirth: value }))
+                              showFieldIssue('personal', 'dateOfBirth', 'Date of birth cannot be in the future.')
+                              return
+                            }
+                            setForm((current) => ({ ...current, dateOfBirth: value }))
+                          }}
+                          hint="Used for birthday reminders on the dashboard"
+                        />
+                      </div>
+                      <Input
+                        label="Age"
+                        value={ageFromDate(form.dateOfBirth)}
+                        readOnly
+                        hint="Calculated from date of birth"
                       />
                       <Input label="Preferred name" value={form.preferredName} onChange={update('preferredName')} />
                       <Input
@@ -1103,77 +1163,68 @@ export default function CompanyPage() {
                       value={form.hireDate}
                       onChange={(value) => setForm((current) => ({ ...current, hireDate: value }))}
                     />
-                    <Input
-                      label="Daily leave cost"
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={form.dailyLeaveCost}
-                      onChange={update('dailyLeaveCost')}
-                    />
-                    <div
-                      data-field="leaveApprovers"
-                      className={cn(
-                        'rounded-lg border p-3',
-                        errFor('leaveApprovers') ? 'border-danger' : 'border-border',
-                      )}
-                    >
-                      <p className="text-sm font-medium text-foreground">
-                        Leave approvers
-                        <span className="ml-0.5 text-danger">*</span>
-                      </p>
-                      <p className="mt-1 text-xs text-muted">
-                        Required · order leave should be approved (for example HOD → HR → Finance).
-                      </p>
-                      {errFor('leaveApprovers') ? (
-                        <p className="mt-2 text-xs text-danger">{errFor('leaveApprovers')}</p>
-                      ) : null}
-                      {form.leaveApprovalChain.some(Boolean) ? (
-                        <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-lg bg-surface px-3 py-2">
-                          {form.leaveApprovalChain.map((userId, index) => {
-                            const person = approverById.get(String(userId))
-                            if (!userId) return null
-                            return (
-                              <span key={`preview-${index}`} className="inline-flex items-center gap-1.5 text-xs">
-                                {index > 0 ? <span className="text-muted" aria-hidden="true">→</span> : null}
-                                <span className="rounded-md border border-border bg-background px-2 py-1 font-medium text-foreground">
-                                  {person ? approverLabel(person) : 'Selected person'}
-                                </span>
-                              </span>
-                            )
-                          })}
+                    <div className="rounded-lg border border-border p-4">
+                      <p className="text-sm font-medium text-foreground">Salary & Allowances</p>
+                      <p className="mt-1 text-xs text-muted">Fixed monthly amounts in JOD. Used by Social Security and Income Tax.</p>
+                      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                        <div data-field="basicSalary">
+                          <Input
+                            label="Basic monthly salary (JOD)"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={form.basicSalary}
+                            error={errFor('basicSalary')}
+                            onChange={(event) => {
+                              clearErrors()
+                              update('basicSalary')(event)
+                            }}
+                          />
                         </div>
-                      ) : null}
-                      <div className="mt-3 flex flex-col gap-3">
-                        {form.leaveApprovalChain.length === 0 ? (
-                          <p className="text-xs text-muted">No approvers yet.</p>
-                        ) : null}
-                        {form.leaveApprovalChain.map((userId, index) => (
-                          <div key={`approver-${index}`} className="flex items-end gap-2">
-                            <div className="min-w-0 flex-1">
-                              <Select
-                                label={index === 0 ? 'First approver' : index === form.leaveApprovalChain.length - 1 && index > 0 ? 'Final approver' : 'Next approver'}
-                                required
-                                value={userId}
-                                onChange={(value) => updateApproverRow(index, value)}
-                                placeholder="Select person"
-                                options={candidateOptionsFor(index)}
-                              />
-                            </div>
-                            <Button type="button" size="sm" variant="ghost" onClick={() => removeApproverRow(index)}>
-                              Remove
-                            </Button>
-                          </div>
-                        ))}
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={form.leaveApprovalChain.length >= MAX_APPROVERS || approverCandidates.length === 0}
-                          onClick={addApproverRow}
-                        >
-                          Add approver
-                        </Button>
+                        <Input
+                          label="Transportation allowance (JOD)"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={form.fixedTransportation}
+                          onChange={update('fixedTransportation')}
+                        />
+                        <Input
+                          label="Housing allowance (JOD)"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={form.fixedHousing}
+                          onChange={update('fixedHousing')}
+                        />
+                        <Input
+                          label="Mobile allowance (JOD)"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={form.mobileAllowance}
+                          onChange={update('mobileAllowance')}
+                        />
+                        <Input
+                          label="Education allowance (JOD)"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={form.educationAllowance}
+                          onChange={update('educationAllowance')}
+                        />
+                      </div>
+                      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                        <Input
+                          label="Total fixed allowances"
+                          value={formatJod(salaryTotals(form).totalAllowances)}
+                          readOnly
+                        />
+                        <Input
+                          label="Total fixed monthly income"
+                          value={formatJod(salaryTotals(form).totalIncome)}
+                          readOnly
+                        />
                       </div>
                     </div>
                     {!readOnly ? (
@@ -1218,6 +1269,9 @@ export default function CompanyPage() {
                                 spouseArabicMiddleName: '',
                                 spouseArabicFamilyName: '',
                                 spouseEmployed: '',
+                                spouseGender: '',
+                                spouseRelationship: '',
+                                spouseDateOfBirth: null,
                                 spouseNationalId: '',
                                 spouseSocialSecurityNumber: '',
                                 spouseTaxNumber: '',
@@ -1253,11 +1307,51 @@ export default function CompanyPage() {
                           <Input label="Middle name" value={form.spouseMiddleName} onChange={update('spouseMiddleName')} />
                           <Input label="Family name" value={form.spouseFamilyName} onChange={update('spouseFamilyName')} />
                           <Select
-                            label="Employed"
+                            label="Spouse gender"
+                            value={form.spouseGender}
+                            onChange={(value) => setForm((current) => ({
+                              ...current,
+                              spouseGender: value,
+                              spouseRelationship: spouseRelationshipForGender(value) || current.spouseRelationship,
+                            }))}
+                            options={GENDER_OPTIONS}
+                            placeholder="Select"
+                          />
+                          <Select
+                            label="Spouse relationship"
+                            value={form.spouseRelationship}
+                            onChange={(value) => setForm((current) => ({
+                              ...current,
+                              spouseRelationship: value,
+                              spouseGender: spouseGenderForRelationship(value) || current.spouseGender,
+                            }))}
+                            options={SPOUSE_RELATIONSHIP_OPTIONS}
+                            placeholder="Select"
+                          />
+                          <div data-field="spouseDateOfBirth">
+                            <DatePicker
+                              label="Spouse date of birth"
+                              value={form.spouseDateOfBirth}
+                              error={errFor('spouseDateOfBirth')}
+                              onChange={(value) => {
+                                clearErrors()
+                                setForm((current) => ({ ...current, spouseDateOfBirth: value }))
+                              }}
+                            />
+                          </div>
+                          <Input
+                            label="Spouse age"
+                            value={ageFromDate(form.spouseDateOfBirth)}
+                            readOnly
+                            hint="Calculated from date of birth"
+                          />
+                          <Select
+                            label="Spouse working status"
                             value={form.spouseEmployed}
                             onChange={(value) => setForm((current) => ({ ...current, spouseEmployed: value }))}
-                            options={YES_NO_OPTIONS}
+                            options={WORKING_STATUS_OPTIONS}
                             placeholder="Select"
+                            hint="For future income tax calculations"
                           />
                         </div>
                         <p className="text-sm font-medium text-foreground" dir="rtl">اسم الزوج/الزوجة — بالعربية</p>
@@ -1283,41 +1377,85 @@ export default function CompanyPage() {
                             onChange={update('spouseTaxNumber')}
                           />
                         </div>
-                        <div className="rounded-lg border border-border p-3">
+                        <div className="rounded-lg border border-border p-3" data-field="dependents">
                           <p className="text-sm font-medium text-foreground">Dependents</p>
-                          <p className="mt-1 text-xs text-muted">First name only. Linked to Insurance later.</p>
+                          <p className="mt-1 text-xs text-muted">Linked to Insurance and available for future income tax.</p>
+                          {errFor('dependents') ? (
+                            <p className="mt-2 text-xs text-danger">{errFor('dependents')}</p>
+                          ) : null}
                           <div className="mt-3 flex flex-col gap-3">
                             {form.dependents.length === 0 ? (
                               <p className="text-xs text-muted">No dependents yet.</p>
                             ) : null}
-                            {form.dependents.map((name, index) => (
-                              <div key={`dep-${index}`} className="flex items-end gap-2">
-                                <div className="min-w-0 flex-1">
+                            {form.dependents.map((dep, index) => (
+                              <div key={`dep-${index}`} className="rounded-lg border border-border p-3">
+                                <div className="grid gap-3 sm:grid-cols-2">
                                   <Input
-                                    label={`Dependent ${index + 1}`}
-                                    value={name}
+                                    label="Name"
+                                    value={dep.name || ''}
                                     onChange={(event) => {
                                       const value = event.target.value
                                       setForm((current) => {
                                         const next = [...current.dependents]
-                                        next[index] = value
+                                        next[index] = { ...normalizeDependents([next[index]])[0], name: value }
                                         return { ...current, dependents: next }
                                       })
                                     }}
-                                    placeholder="First name"
+                                    placeholder="Dependent name"
+                                  />
+                                  <Select
+                                    label="Gender"
+                                    value={dep.gender || ''}
+                                    onChange={(value) => setForm((current) => {
+                                      const next = [...current.dependents]
+                                      next[index] = { ...normalizeDependents([next[index]])[0], gender: value }
+                                      return { ...current, dependents: next }
+                                    })}
+                                    options={GENDER_OPTIONS}
+                                    placeholder="Select"
+                                  />
+                                  <DatePicker
+                                    label="Date of birth"
+                                    value={dep.dateOfBirth || null}
+                                    onChange={(value) => {
+                                      clearErrors()
+                                      setForm((current) => {
+                                        const next = [...current.dependents]
+                                        next[index] = { ...normalizeDependents([next[index]])[0], dateOfBirth: value }
+                                        return { ...current, dependents: next }
+                                      })
+                                    }}
+                                  />
+                                  <Input
+                                    label="Age"
+                                    value={ageFromDate(dep.dateOfBirth)}
+                                    readOnly
+                                  />
+                                  <Select
+                                    label="Relationship type"
+                                    value={dep.relationship || ''}
+                                    onChange={(value) => setForm((current) => {
+                                      const next = [...current.dependents]
+                                      next[index] = { ...normalizeDependents([next[index]])[0], relationship: value }
+                                      return { ...current, dependents: next }
+                                    })}
+                                    options={DEPENDENT_RELATIONSHIP_OPTIONS}
+                                    placeholder="Select"
                                   />
                                 </div>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => setForm((current) => ({
-                                    ...current,
-                                    dependents: current.dependents.filter((_, i) => i !== index),
-                                  }))}
-                                >
-                                  Remove
-                                </Button>
+                                <div className="mt-3 flex justify-end">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => setForm((current) => ({
+                                      ...current,
+                                      dependents: current.dependents.filter((_, i) => i !== index),
+                                    }))}
+                                  >
+                                    Remove
+                                  </Button>
+                                </div>
                               </div>
                             ))}
                             <Button
@@ -1326,7 +1464,7 @@ export default function CompanyPage() {
                               variant="outline"
                               onClick={() => setForm((current) => ({
                                 ...current,
-                                dependents: [...current.dependents, ''],
+                                dependents: [...current.dependents, emptyDependent()],
                               }))}
                             >
                               Add dependent

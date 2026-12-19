@@ -129,17 +129,51 @@ async function migrateHrProfile() {
 
   const codesFilled = await backfillEmployeeCodes();
 
+  // Convert legacy string dependents → { name, gender, dateOfBirth, relationship }
+  const withDependents = await User.find({
+    ...staffFilter,
+    dependents: { $elemMatch: { $type: 'string' } },
+  }).select('_id dependents');
+
+  let dependentsNormalized = 0;
+  for (const user of withDependents) {
+    const next = (user.dependents || []).map((item) => {
+      if (typeof item === 'string') {
+        const name = String(item || '').trim();
+        return name
+          ? { name, gender: '', dateOfBirth: null, relationship: '' }
+          : null;
+      }
+      if (!item || typeof item !== 'object') return null;
+      const name = String(item.name || '').trim();
+      if (!name) return null;
+      return {
+        name,
+        gender: item.gender === 'male' || item.gender === 'female' ? item.gender : '',
+        dateOfBirth: item.dateOfBirth || null,
+        relationship: [
+          'son', 'daughter', 'father', 'mother', 'other',
+        ].includes(item.relationship)
+          ? item.relationship
+          : '',
+      };
+    }).filter(Boolean);
+    await User.updateOne({ _id: user._id }, { $set: { dependents: next } });
+    dependentsNormalized += 1;
+  }
+
   const changed = (legacyUnlimited.modifiedCount || 0)
     + (legacyLimited.modifiedCount || 0)
     + (missingType.modifiedCount || 0)
     + (missingContract.modifiedCount || 0)
     + (missingNotice.modifiedCount || 0)
     + probationFilled
-    + codesFilled;
+    + codesFilled
+    + dependentsNormalized;
 
   if (changed) {
     console.log(
-      `HR profile migrate: typeSplit=${(legacyUnlimited.modifiedCount || 0) + (legacyLimited.modifiedCount || 0)}, employeeType=${missingType.modifiedCount || 0}, contractType=${missingContract.modifiedCount || 0}, notice=${missingNotice.modifiedCount || 0}, probationEndDate=${probationFilled}, employeeCode=${codesFilled}`,
+      `HR profile migrate: typeSplit=${(legacyUnlimited.modifiedCount || 0) + (legacyLimited.modifiedCount || 0)}, employeeType=${missingType.modifiedCount || 0}, contractType=${missingContract.modifiedCount || 0}, notice=${missingNotice.modifiedCount || 0}, probationEndDate=${probationFilled}, employeeCode=${codesFilled}, dependents=${dependentsNormalized}`,
     );
   }
 }

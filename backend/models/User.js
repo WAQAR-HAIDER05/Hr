@@ -88,10 +88,14 @@ const userSchema = new mongoose.Schema(
     spouseArabicMiddleName: { type: String, trim: true, default: '' },
     spouseArabicFamilyName: { type: String, trim: true, default: '' },
     spouseEmployed: { type: String, enum: ['', 'yes', 'no'], default: '' },
+    spouseGender: { type: String, enum: ['', 'male', 'female'], default: '' },
+    spouseRelationship: { type: String, enum: ['', 'husband', 'wife'], default: '' },
+    spouseDateOfBirth: { type: String, default: null },
     spouseNationalId: { type: String, trim: true, default: '' },
     spouseSocialSecurityNumber: { type: String, trim: true, default: '' },
     spouseTaxNumber: { type: String, trim: true, default: '' },
-    dependents: { type: [{ type: String, trim: true }], default: [] },
+    // Dependents: objects { name, gender, dateOfBirth, relationship }; legacy string names still load
+    dependents: { type: [mongoose.Schema.Types.Mixed], default: [] },
     // Personal extras
     preferredName: { type: String, trim: true, default: '' },
     languages: { type: String, trim: true, default: '' },
@@ -172,11 +176,22 @@ const userSchema = new mongoose.Schema(
     },
     // Vacation entitlement (manual select; rules: <5y → 14, ≥5y/managers → 21)
     vacationEntitlement: { type: String, enum: ['', '14', '21'], default: '' },
-    // Payroll inputs for SS calc (tax formula later)
+    // Payroll inputs for SS / fixed income (tax formula later)
     basicSalary: { type: Number, default: 0, min: 0 },
     fixedTransportation: { type: Number, default: 0, min: 0 },
     fixedHousing: { type: Number, default: 0, min: 0 },
+    mobileAllowance: { type: Number, default: 0, min: 0 },
+    educationAllowance: { type: Number, default: 0, min: 0 },
     otherFixedAllowances: { type: Number, default: 0, min: 0 },
+    // Income tax preview inputs (not production payroll withholding)
+    taxYearKey: { type: String, trim: true, default: '2026-12' },
+    taxpayerStatus: { type: String, enum: ['', 'individual', 'supporter'], default: '' },
+    taxMonths: { type: Number, default: 12, min: 1, max: 12 },
+    claimAdditionalExemptions: { type: String, enum: ['', 'yes', 'no'], default: '' },
+    eligibleExpenseAmount: { type: Number, default: 0, min: 0 },
+    // Legacy field retained for backward compatibility; no longer used by Dec 2026 tax policy
+    eligibleChildIndexes: { type: [Number], default: [] },
+    taxAdditionalEarnings: { type: Number, default: 0, min: 0 },
     // Expat-only
     visaNumber: { type: String, trim: true, default: '' },
     visaExpiryDate: { type: String, default: null },
